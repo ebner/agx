@@ -25,6 +25,13 @@ def _fail() -> MpResult:
     return MpResult(stdout="", stderr="boom", returncode=1)
 
 
+@pytest.fixture(autouse=True)
+def _sandbox_supported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """skill-enable refuses while Hermes' docker sandbox doesn't work
+    under agx; the tests below exercise the kept implementation."""
+    monkeypatch.setattr(codex, "SANDBOX_SUPPORTED", True)
+
+
 @pytest.fixture
 def cfg(tmp_path: Path) -> AgentsConfig:
     data_dir = tmp_path / "data"
@@ -121,6 +128,21 @@ def test_skill_enable_refuses_openclaw(
 def test_skill_enable_unknown_agent(saved_config: Path) -> None:
     with pytest.raises(UserError, match="only applies to Hermes"):
         codex.skill_enable("ghost", config_path=saved_config)
+
+
+def test_skill_enable_refuses_while_sandbox_unsupported(
+    with_coder: Path, mocker, cfg: AgentsConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codex, "SANDBOX_SUPPORTED", False)
+    build = mocker.patch("agx_cli.codex._build_sandbox_image_in_vm")
+    write = mocker.patch("agx_cli.hermes_config.write_atomically")
+
+    with pytest.raises(UserError, match="docker sandbox"):
+        codex.skill_enable("coder", config_path=with_coder)
+
+    build.assert_not_called()
+    write.assert_not_called()
+    assert not codex._skill_state_path(cfg, "coder").exists()
 
 
 def test_skill_enable_builds_image_and_updates_config(

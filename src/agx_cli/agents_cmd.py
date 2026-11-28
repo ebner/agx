@@ -259,14 +259,6 @@ def create(
                     except RuntimeFailure:
                         huid = 1000  # best-effort; entrypoint usually maps to 1000
                     fixperms_cmd.chown_hermes_install_paths(cfg, svc, huid)
-                    # If firecrawl is already up project-wide, auto-wire
-                    # the new Hermes agent's terminal.env_passthrough so
-                    # the LLM's sandboxed shell tool sees the existing
-                    # FIRECRAWL_API_KEY / FIRECRAWL_API_URL env vars.
-                    # No-op when firecrawl isn't installed.
-                    from agx_cli import firecrawl_cmd
-
-                    firecrawl_cmd.ensure_agent_wired(cfg, name)
             elif phase == "setup_done":
                 _run_agent_setup(cfg, svc, agent_type)
             journal.advance(phase)
@@ -658,6 +650,7 @@ def remove(
     svc = service_name(name, agent_type)
     if delete_data:
         _refuse_if_host_view(cfg, name, f"remove {name!r}'s data")
+    _refuse_if_user_override(cfg, name, svc, "remove")
 
     if not yes and not ui.confirm(
         removal_confirm_message(cfg, name, delete_data=delete_data), default=False
@@ -669,6 +662,7 @@ def remove(
         # same lock, and one may have appeared while we sat at the prompt.
         if delete_data:
             _refuse_if_host_view(cfg, name, f"remove {name!r}'s data")
+        _refuse_if_user_override(cfg, name, svc, "remove")  # re-check under the lock
         journal = Journal.find_resumable(cfg.paths.host_data_dir, "remove", name) or Journal.begin(
             cfg.paths.host_data_dir, "remove", name, REMOVE_PHASES, meta={"agent_type": agent_type}
         )
@@ -749,6 +743,7 @@ def rename(
     if _detect_type_from_compose(cfg, new_name) is not None:
         raise UserError(f"agent {new_name!r} already exists")
     _refuse_rename_with_openviking_sidecar(cfg, old_name)
+    _refuse_rename_with_mounts(cfg, old_name)
 
     if not yes and not ui.confirm(
         f"rename will force-recreate {old_name!r}'s container as {new_name!r} "
@@ -819,6 +814,11 @@ def rename(
                     old_dir.rename(new_dir)
                 journal.advance(phase)
             elif phase == "compose_updated":
+                # Override block first: the main write below validates
+                # the merged view, which rejects an override block for a
+                # service the main file no longer has. A crash between
+                # the two writes resumes here (both steps idempotent).
+                compose.rename_override_service(cfg, old_svc, new_svc)
                 doc = compose.read_compose_doc(cfg)
                 if old_svc in (doc.get("services") or {}):
                     compose.rename_service(doc, old_svc, new_svc)
@@ -841,6 +841,42 @@ def rename(
         {"old": old_name, "new": new_name, "type": agent_type, "status": "renamed"},
         human=f"renamed {old_name!r} -> {new_name!r}",
     )
+
+
+def _refuse_if_user_override(cfg: AgentsConfig, name: str, svc: str, op: str) -> None:
+    """Refuse ``op`` while the override file holds the user's own
+    settings for ``svc``. Once the service leaves the main compose,
+    compose rejects such a block ("neither an image nor a build
+    context"), and the toolkit never deletes the user's entries (rule
+    #10) — so stop before anything changes. ``agx mount`` entries are
+    the toolkit's and are removed by the remove flow itself."""
+    from agx_cli import mounts_cmd  # lazy: mounts_cmd imports this module
+
+    leftovers = mounts_cmd.user_override_entries(cfg, name, svc)
+    if leftovers:
+        raise UserError(
+            f"{compose.OVERRIDE_FILENAME} has your own settings for {svc!r} "
+            f"({'; '.join(leftovers)}). Compose rejects them once the service is gone, "
+            f"and agx never deletes your entries, so nothing was changed. Delete that "
+            f"block from {compose.override_path(cfg)} and re-run `agx {op} {name}`."
+        )
+
+
+def _refuse_rename_with_mounts(cfg: AgentsConfig, name: str) -> None:
+    """Refuse to rename an agent with ``agx mount`` entries: their VM-side
+    mount points and bind sources carry the agent's name, and the VM
+    mount would have to be re-attached. Hand-written override settings
+    are fine — rename moves that block to the new service name."""
+    from agx_cli import mounts_cmd  # lazy: mounts_cmd imports this module
+
+    entries = mounts_cmd.load_manifest(cfg, name)
+    if entries:
+        paths = ", ".join(e.container_path for e in entries)
+        raise UserError(
+            f"{name!r} has `agx mount` entries ({paths}), whose VM-side paths include the "
+            f"agent's name. Run `agx mount remove {name} --container <path>` for each, "
+            f"rename, then add them again under the new name."
+        )
 
 
 def _refuse_rename_with_openviking_sidecar(cfg: AgentsConfig, name: str) -> None:
@@ -976,7 +1012,11 @@ def reseat(
         else:
             new_fragment = compose.openclaw_service_fragment(name=name, port=port, image_tag=tag)
 
-        _carry_user_additions(new_fragment, existing)
+        # Every Hermes fragment used to mount the Docker socket at its VM
+        # path; the stock fragment no longer does, so without this the
+        # diff would keep it as a "user addition" forever.
+        retired = {cfg.vm_runtime.docker_socket_path} if agent_type == "hermes" else set()
+        dropped_socket = _carry_user_additions(new_fragment, existing, retired_volumes=retired)
 
         ui.progress(f"rewriting {svc}'s compose service block from the current template...")
         services[svc] = new_fragment
@@ -1009,7 +1049,10 @@ def reseat(
         "image_tag": tag,
         "port": port,
         "status": "reseated",
+        "dropped_docker_socket": dropped_socket,
     }
+    if dropped_socket:
+        ui.info("dropped the unused Docker socket mount older agx versions gave every Hermes agent")
     ui.emit(
         payload,
         human=(
@@ -1055,7 +1098,12 @@ def _extract_image_tag(service: dict[str, object]) -> str:
     return image.rsplit(":", 1)[1]
 
 
-def _carry_user_additions(new_fragment: dict[str, object], existing: dict[str, object]) -> None:
+def _carry_user_additions(
+    new_fragment: dict[str, object],
+    existing: dict[str, object],
+    *,
+    retired_volumes: set[str] | frozenset[str] = frozenset(),
+) -> bool:
     """Re-attach additions the user/toolkit layered onto the stock block:
     extra env_file entries (secrets multi-file setups), depends_on
     additions (sidecars), extra published ports, and hand-added volumes.
@@ -1067,11 +1115,23 @@ def _carry_user_additions(new_fragment: dict[str, object], existing: dict[str, o
     template evolution that reshapes a stock entry (new source path, new
     mount options) supersedes the stale variant instead of producing a
     duplicate binding compose would refuse.
+
+    ``retired_volumes`` are container targets an OLDER stock fragment
+    mounted and the current one deliberately doesn't; existing entries
+    at those targets are dropped instead of carried. Returns True iff
+    one was dropped.
     """
     _merge_list_additions(new_fragment, existing, "env_file")
     _merge_list_additions(new_fragment, existing, "depends_on")
     _merge_list_additions(new_fragment, existing, "ports", entry_identity=_port_identity)
+    old_volumes = existing.get("volumes")
+    dropped = False
+    if retired_volumes and isinstance(old_volumes, list):
+        kept = [v for v in old_volumes if _volume_identity(v) not in retired_volumes]
+        dropped = len(kept) != len(old_volumes)
+        existing = {**existing, "volumes": kept}
     _merge_list_additions(new_fragment, existing, "volumes", entry_identity=_volume_identity)
+    return dropped
 
 
 def _merge_list_additions(

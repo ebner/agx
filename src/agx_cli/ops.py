@@ -17,6 +17,7 @@ from agx_cli.agents_cmd import (
     _agent_type_from_service,
     _detect_type_from_compose,
     _name_from_service,
+    _volume_identity,
 )
 from agx_cli.agents_cmd import service_name as _service_name_for
 from agx_cli.config import AgentsConfig
@@ -664,33 +665,57 @@ def _check_service_container(
         return
 
     if agent_type == "hermes":
-        # The nested-sandbox docker socket only matters when the agent's
-        # ``terminal.backend`` is ``docker``. Default is ``local`` post
-        # Hermes setup; for that case the in-container ``docker ps``
-        # would fail (rootless socket isn't reachable from a non-root
-        # container user under userns), but that's not a real problem —
-        # Hermes won't try to use it. Skip with a clear note.
-        backend = _hermes_terminal_backend(cfg, agent_name)
-        if backend != "docker":
-            report.add(
-                f"{agent_name}.docker_socket",
-                "ok",
-                f"skipped (terminal.backend={backend!r}; nested sandbox not in use)",
-            )
-            return
-        docker_check = mp.exec_in_vm(
-            cfg.vm.name,
-            *_compose_exec_in_vm_argv(cfg, svc, "docker", "ps", no_tty=True),
-            check=False,
+        _check_hermes_docker_socket(cfg, svc, agent_name, report)
+
+
+def _check_hermes_docker_socket(
+    cfg: AgentsConfig, svc: str, agent_name: str, report: DoctorReport
+) -> None:
+    """Hermes agents must not have the Docker socket, and must not be
+    set up for Hermes' docker sandbox.
+
+    The socket hands whoever can use it the whole daemon (every agent's
+    data and secrets; the host user's files on bare_metal). Fragments
+    before 2026-11 mounted it in every Hermes agent though nothing could
+    use it — the gateway runs as ``hermes`` and the socket is root-only
+    at that path — so ``agx reseat`` drops it.
+
+    ``terminal.backend: docker`` doesn't work under agx at all: besides
+    the missing socket, Hermes passes container-side paths
+    (``/opt/data/...``) as bind sources the VM's daemon can't resolve,
+    so the LLM's terminal tools fail. That is a ``fail``.
+    """
+    backend = _hermes_terminal_backend(cfg, agent_name)
+    name = f"{agent_name}.docker_socket"
+    if backend == "docker":
+        report.add(
+            name,
+            "fail",
+            "terminal.backend is 'docker', but Hermes' docker sandbox doesn't work under "
+            "agx, so the agent's terminal tools fail — set terminal.backend to 'local' "
+            f"(`agx edit {agent_name} config.yaml`, then `agx restart {agent_name}`)",
         )
-        if docker_check.returncode == 0:
-            report.add(f"{agent_name}.docker_socket", "ok")
-        else:
-            report.add(
-                f"{agent_name}.docker_socket",
-                "fail",
-                f"docker ps inside {svc!r} failed: {docker_check.stderr.strip()}",
-            )
+        return
+    if _legacy_docker_socket_mounted(cfg, svc):
+        report.add(
+            name,
+            "warn",
+            "unused Docker socket mount from an older agx; anyone who gets root in the "
+            f"container controls the whole Docker daemon — run `agx reseat {agent_name}`",
+        )
+        return
+    report.add(name, "ok", "not mounted")
+
+
+def _legacy_docker_socket_mounted(cfg: AgentsConfig, svc: str) -> bool:
+    """True when ``svc``'s compose block still mounts the Docker socket
+    at its VM path, as every Hermes fragment did before 2026-11."""
+    block = (compose.read_compose_doc(cfg).get("services") or {}).get(svc)
+    volumes = block.get("volumes") if isinstance(block, dict) else None
+    if not isinstance(volumes, list):
+        return False
+    socket = cfg.vm_runtime.docker_socket_path
+    return any(_volume_identity(v) == socket for v in volumes)
 
 
 def _hermes_terminal_backend(cfg: AgentsConfig, agent_name: str) -> str:
@@ -1532,7 +1557,7 @@ def _check_firecrawl_running(cfg: AgentsConfig, report: DoctorReport) -> None:
 
     This is the exact state a VM-backend migration leaves behind. The
     host data dir survives wholesale (compose service blocks, project
-    ``.env``, postgres data, each agent's ``env_passthrough`` wiring),
+    ``.env``, postgres data, each agent's env interpolation),
     but the sidecar containers live only in the *old* VM's Docker engine
     and never cross over — so ``firecrawl status`` reports them ``absent``
     and a wired agent's scrape calls fail with connection-refused,
@@ -1544,10 +1569,10 @@ def _check_firecrawl_running(cfg: AgentsConfig, report: DoctorReport) -> None:
     is_installed-gated checks skip too. This check deliberately gates on
     compose-presence alone so it still fires with the state file gone.
 
-    Gating the warning on still-wired agents is what separates a
-    migration-loss from a deliberate ``agx firecrawl down``: ``down``
-    drops the wiring, so a stack that's stopped *and* unwired is a clean,
-    intentional stop and stays quiet here. Severity is ``warn`` (not
+    A deliberate ``agx firecrawl down`` records ``stopped`` in the state
+    file and stays quiet here; a migration loses the state file (or
+    keeps it without the flag), so it warns while agents are still
+    wired. Severity is ``warn`` (not
     ``fail``) — firecrawl is an optional sidecar; a wired agent's chat
     keeps working, only scraping is degraded, so it shouldn't trip
     doctor's exit-3 / break cron that gates on it.
@@ -1560,6 +1585,9 @@ def _check_firecrawl_running(cfg: AgentsConfig, report: DoctorReport) -> None:
         return
     if firecrawl_cmd._service_running(cfg, "firecrawl-api"):
         report.add("firecrawl_running", "ok", "running")
+        return
+    if firecrawl_cmd.read_state(cfg).get("stopped"):
+        report.add("firecrawl_running", "ok", "stopped with `agx firecrawl down`")
         return
     wired = firecrawl_cmd._list_wired_agents(cfg)
     if not wired:

@@ -23,7 +23,11 @@ Device-code flow: it prints a URL + code; open the URL on **any** browser that i
 - `fallback_providers` in the agent's `config.yaml` (Hermes fails over immediately on 401/403) — a cheap OpenRouter model keeps the agent answering until you re-auth at leisure.
 - `agx doctor-cron install --mail you@example.org` — polls doctor every 15 min and mails within one interval when `<agent>.credential_pool` turns red (Hermes marks the credential `exhausted`/`dead` the moment a request fails). There is no reliable *pre*-warning: the access token is refreshed continuously and says nothing about when the chain will die.
 
-### Path 2 — Codex CLI as a Hermes skill
+### Path 2 — Codex CLI as a Hermes skill (currently refused)
+
+**`agx codex skill-enable` currently refuses.** It installs Codex into Hermes' docker sandbox (`terminal.backend: docker`), and that sandbox doesn't work under agx. Agent containers get no Docker socket (it would hand the agent the whole daemon), and even with one, Hermes passes container-side paths as bind sources the VM's daemon can't resolve; see the [threat model](threat-model.md#1-no-docker-socket-in-agent-containers). `skill-disable` still restores the sandbox image of an earlier enable (it leaves `terminal.backend` alone; `agx doctor` says how to switch it back to `local`). The implementation stays in `codex.py` behind `SANDBOX_SUPPORTED`; the rest of this section describes what it does.
+
+The Hermes skill itself doesn't need the sandbox: it runs the `codex` CLI through the terminal tool on whatever backend is configured, so with the default `local` backend it needs `codex` installed in the agent's container and logged in there. agx doesn't set that up, and it is untested.
 
 Hermes has a bundled `autonomous-ai-agents/codex` skill that shells out to the `codex` CLI from inside Hermes' nested sandbox container. The Hermes sandbox is one long-lived container per Hermes process, image set by `terminal.docker_image`. For the skill to work, the sandbox image must contain the `codex` binary and the sandbox must have access to the OAuth tokens.
 
@@ -86,6 +90,6 @@ Re-login with `agx codex login` when it expires. The toolkit never refreshes thi
 | See / prune an agent's pooled credentials | `agx exec <name> -- hermes auth list openai-codex` / `hermes auth remove openai-codex <n>` |
 | Authenticate the toolkit account (sandbox **skill** only) | `agx codex login` |
 | Inspect skill-auth state | `agx codex status` |
-| Enable Codex skill on a Hermes agent | `agx codex skill-enable coder` |
+| Enable Codex skill on a Hermes agent (currently refused) | `agx codex skill-enable coder` |
 | Disable Codex skill | `agx codex skill-disable coder` |
 | Authenticate OpenClaw's bundled Codex | `agx exec personal -- openclaw models auth login --provider openai --device-code` |

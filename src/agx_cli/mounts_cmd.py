@@ -557,9 +557,42 @@ def list_mounts(
     return out
 
 
+def toolkit_override_volumes(cfg: AgentsConfig, agent: str) -> set[str]:
+    """The override ``volumes:`` strings ``agx mount add`` wrote for
+    ``agent``: both ``:ro`` forms (``remove`` tolerates a hand-flipped
+    suffix too), and on bare_metal also the ``host-extras`` source that
+    toolkit versions before 2026-10 wrote there."""
+    out: set[str] = set()
+    for entry in load_manifest(cfg, agent):
+        if entry.target in {"runtime", "both"}:
+            sources = {entry.volume_source(agent, cfg.vm.backend), entry.vm_path(agent)}
+            for source in sources:
+                for readonly in (True, False):
+                    out.add(_format_volume(source, entry.container_path, readonly))
+    return out
+
+
+def user_override_entries(cfg: AgentsConfig, agent: str, svc: str) -> list[str]:
+    """What the override file holds for ``svc`` beyond ``agx mount``'s
+    own entries — the user's hand edits, which the toolkit never
+    deletes (rule #10). Rendered for an error message."""
+    block = (compose.read_override_doc(cfg).get("services") or {}).get(svc)
+    if not isinstance(block, dict):
+        return []
+    ours = toolkit_override_volumes(cfg, agent)
+    out: list[str] = []
+    for key, value in block.items():
+        if key == "volumes" and isinstance(value, list):
+            out.extend(f"volumes: {v}" for v in value if v not in ours)
+        else:
+            out.append(str(key))
+    return out
+
+
 def remove_all_for_agent(cfg: AgentsConfig, agent: str) -> None:
-    """Wipe every mount an agent owns. Called by ``agx remove`` so
-    we don't leak VM-side mounts when the agent itself is gone.
+    """Wipe every mount an agent owns: its override entries (compose
+    rejects an override block for a service the main file no longer
+    has) and its VM-side mounts. Called by ``agx remove``.
 
     Doesn't acquire the lock — callers (``agents_cmd.remove``) are
     already inside ``compose.acquire_lock``. Idempotent: missing
@@ -568,6 +601,11 @@ def remove_all_for_agent(cfg: AgentsConfig, agent: str) -> None:
     entries = load_manifest(cfg, agent)
     if not entries:
         return
+    svc = _resolve_service_name(cfg, agent)
+    for entry in entries:
+        if svc is not None and entry.target in {"runtime", "both"}:
+            for source in {entry.volume_source(agent, cfg.vm.backend), entry.vm_path(agent)}:
+                _remove_runtime_volume(cfg, svc, source, entry.container_path, entry.readonly)
     for entry in entries:
         vm_path = entry.vm_path(agent)
         if cfg.vm.backend != "bare_metal":
@@ -575,6 +613,15 @@ def remove_all_for_agent(cfg: AgentsConfig, agent: str) -> None:
                 mp.umount(cfg.vm.name, vm_path)
     p = manifest_path(cfg, agent)
     p.unlink(missing_ok=True)
+
+
+def _resolve_service_name(cfg: AgentsConfig, agent: str) -> str | None:
+    """``agent``'s compose service name, or None once it left compose
+    (a resumed remove)."""
+    from agx_cli.agents_cmd import _detect_type_from_compose, service_name
+
+    agent_type = _detect_type_from_compose(cfg, agent)
+    return service_name(agent, agent_type) if agent_type else None
 
 
 # ---------- internal: compose-override + sandbox plumbing ----------

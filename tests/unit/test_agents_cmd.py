@@ -1193,3 +1193,132 @@ def test_reseat_narrates_rewrite_recreate_and_perms(
     assert any("force-recreating hermes-coder" in ln for ln in lines)
     assert any("chown -R" in ln and "/opt/data" in ln for ln in lines)
     assert any("install paths" in ln for ln in lines)
+
+
+# ---------- remove / rename vs. docker-compose.override.yml ----------
+#
+# Compose rejects an override block for a service the main file no longer
+# has ("neither an image nor a build context"), and the main write
+# validates the merged view — so remove/rename must leave no such block,
+# without deleting the user's own entries (rule #10).
+
+
+def _override_services(cfg: AgentsConfig) -> dict:
+    return dict(compose.read_override_doc(cfg).get("services") or {})
+
+
+def _set_override_block(cfg: AgentsConfig, svc: str, block: dict) -> None:
+    doc = compose.read_override_doc(cfg)
+    doc.setdefault("services", {})[svc] = block
+    compose.write_override_atomically(cfg, doc)
+
+
+def _add_mount(cfg: AgentsConfig, agent: str, svc: str) -> str:
+    """What `agx mount add` leaves behind: a manifest row + its entry."""
+    from agx_cli import mounts_cmd
+
+    entry = mounts_cmd.MountEntry(
+        host_path="/home/user/projects/x",
+        container_path="/workspace/x",
+        readonly=True,
+        target="runtime",
+    )
+    mounts_cmd.save_manifest(cfg, agent, [entry])
+    volume = mounts_cmd._format_volume(
+        entry.volume_source(agent, cfg.vm.backend), entry.container_path, entry.readonly
+    )
+    _set_override_block(cfg, svc, {"volumes": [volume]})
+    return volume
+
+
+def test_remove_drops_agx_mount_override_entries(
+    cfg: AgentsConfig, saved_config: Path, stub_runners
+) -> None:
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    _add_mount(cfg, "coder", "hermes-coder")
+
+    remove("coder", yes=True, config_path=saved_config)
+
+    assert "hermes-coder" not in _override_services(cfg)
+    doc = compose.load_compose(cfg.paths.host_data_dir / "docker-compose.yml")
+    assert "hermes-coder" not in (doc.get("services") or {})
+
+
+def test_remove_refuses_while_override_has_user_settings(
+    cfg: AgentsConfig, saved_config: Path, stub_runners
+) -> None:
+    """A hand-added `ports:` block would break compose once the service is
+    gone; agx must not delete it, so it refuses before changing anything."""
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    volume = _add_mount(cfg, "coder", "hermes-coder")
+    _set_override_block(cfg, "hermes-coder", {"volumes": [volume], "ports": ["9119:9119"]})
+
+    with pytest.raises(UserError, match="your own settings") as excinfo:
+        remove("coder", yes=True, config_path=saved_config)
+
+    assert "ports" in str(excinfo.value)
+    assert "/workspace/x" not in str(excinfo.value)  # the mount entry is agx's own
+    doc = compose.load_compose(cfg.paths.host_data_dir / "docker-compose.yml")
+    assert "hermes-coder" in doc["services"]
+    assert _override_services(cfg)["hermes-coder"]["ports"] == ["9119:9119"]
+    assert Journal.find_resumable(cfg.paths.host_data_dir, "remove", "coder") is None
+
+
+def test_rename_moves_the_users_override_block(
+    cfg: AgentsConfig, saved_config: Path, stub_runners
+) -> None:
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    _set_override_block(cfg, "hermes-coder", {"ports": ["9119:9119"]})
+
+    rename("coder", "writer", yes=True, config_path=saved_config)
+
+    services = _override_services(cfg)
+    assert "hermes-coder" not in services
+    assert services["hermes-writer"]["ports"] == ["9119:9119"]
+
+
+def test_rename_refuses_with_agx_mounts(
+    cfg: AgentsConfig, saved_config: Path, stub_runners
+) -> None:
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    _add_mount(cfg, "coder", "hermes-coder")
+
+    with pytest.raises(UserError, match="agx mount remove coder"):
+        rename("coder", "writer", yes=True, config_path=saved_config)
+
+    doc = compose.load_compose(cfg.paths.host_data_dir / "docker-compose.yml")
+    assert "hermes-coder" in doc["services"]
+    assert (cfg.paths.host_data_dir / "coder").is_dir()
+
+
+def test_rename_override_service_is_idempotent(cfg: AgentsConfig) -> None:
+    """A rename that died between the override and the main write resumes
+    by re-running the phase: the block is already under the new name."""
+    _set_override_block(cfg, "hermes-coder", {"ports": ["9119:9119"]})
+    assert compose.rename_override_service(cfg, "hermes-coder", "hermes-writer") is True
+    assert compose.rename_override_service(cfg, "hermes-coder", "hermes-writer") is False
+    assert list(_override_services(cfg)) == ["hermes-writer"]
+
+
+def test_remove_treats_legacy_bare_metal_mount_source_as_agx_owned(
+    cfg: AgentsConfig, saved_config: Path, stub_runners
+) -> None:
+    """Before 2026-10, bare_metal mounts were written with the VM
+    `host-extras` source; those entries are agx's, not the user's."""
+    from agx_cli import mounts_cmd
+
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    entry = mounts_cmd.MountEntry(
+        host_path="/home/user/projects/x",
+        container_path="/workspace/x",
+        readonly=True,
+        target="runtime",
+    )
+    mounts_cmd.save_manifest(cfg, "coder", [entry])
+    legacy = mounts_cmd._format_volume(entry.vm_path("coder"), entry.container_path, True)
+    _set_override_block(cfg, "hermes-coder", {"volumes": [legacy]})
+    cfg.vm.backend = "bare_metal"
+
+    assert mounts_cmd.user_override_entries(cfg, "coder", "hermes-coder") == []
+    mounts_cmd.remove_all_for_agent(cfg, "coder")
+    assert "hermes-coder" not in _override_services(cfg)

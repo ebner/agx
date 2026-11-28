@@ -110,7 +110,7 @@ agx is for running a few **long-lived personal agents around the clock on hardwa
 |---|---|---|---|
 | **agx** | One VM (or none, on bare metal) shared by all agents + one rootless container per agent | Host directory you back up yourself | 24/7 messaging agents; pinned versions, upgrade with rollback, health alerts, scheduled exports |
 | **Upstream Docker images** ([Hermes](https://hermes-agent.nousresearch.com/docs/user-guide/docker), [OpenClaw](https://docs.openclaw.ai/install/docker)) | One container on your regular Docker daemon | Host bind mount | The quickest start; upgrades, backups and monitoring are up to you |
-| **Agent-side tool sandboxing** (Hermes [terminal backends](https://hermes-agent.nousresearch.com/docs/user-guide/configuration), OpenClaw [sandboxing](https://docs.openclaw.ai/gateway/sandboxing)) | Only the commands the agent's tools run; the agent process itself, with its credentials and memory, is not isolated | Unchanged | Complementary — usable inside an agx agent too |
+| **Agent-side tool sandboxing** (Hermes [terminal backends](https://hermes-agent.nousresearch.com/docs/user-guide/configuration), OpenClaw [sandboxing](https://docs.openclaw.ai/gateway/sandboxing)) | Only the commands the agent's tools run; the agent process itself, with its credentials and memory, is not isolated | Unchanged | Complementary, except the Docker-based backends: they need the Docker socket, which agx agents don't get |
 | **[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/)** (`sbx`, with community [Hermes](https://hub.docker.com/r/sbx/hermes-agent-kit) and [OpenClaw](https://hub.docker.com/r/sbx/openclaw) kits) | One microVM per agent, outbound traffic limited to an allow-list, API keys injected by a host proxy | Inside each sandbox (removed with it) | Interactive coding-agent sessions on a developer machine |
 | **[NanoClaw](https://nanoclaw.dev/)** | Agents in containers (Docker / Apple Container) | Per-group mounted directories | A different assistant (Claude Agent SDK) designed around container isolation |
 | **Hosted templates** (e.g. [Railway](https://railway.com/deploy/hermes-agent-official)) | The provider's | The provider's servers | Not running hardware yourself |
@@ -135,7 +135,7 @@ Where agx is weaker today: all agents share one VM (sbx gives each its own), age
 | `agx mount add/remove/list` | Share specific host folders with an agent (override-file volumes + ACLs) | [runbook](docs/runbook.md) |
 | `agx edit <name> <path>` | Edit one of a Hermes agent's text files (`SOUL.md`, skills, `config.yaml`) in `$EDITOR` via the container — no sudo, no host access to the data dir | [runbook](docs/runbook.md) |
 | `agx access mount/unmount/list` | Host view of an agent's subuid-owned state dir (idmapped bind mount under `~/agents-view/`; read-only by default) | [runbook](docs/runbook.md) |
-| `agx codex login/status/skill-enable/skill-disable` | Toolkit-scoped Codex auth for the Codex coding *skill* (sandbox). Provider auth is `hermes auth add openai-codex` in-container | [codex-integration](docs/codex-integration.md) |
+| `agx codex login/status/skill-enable/skill-disable` | Toolkit-scoped Codex auth for the Codex coding *skill* (sandbox; `skill-enable` currently refused). Provider auth is `hermes auth add openai-codex` in-container | [codex-integration](docs/codex-integration.md) |
 | `agx doctor-cron install/uninstall/status/run` | Host cron: run doctor every N min, mail on state change via the host's `sendmail` (catches expired Codex credentials within one interval); also mails once per new upstream release, with condensed release notes | [runbook](docs/runbook.md#doctor-cron) |
 | `agx memory list/enable/disable/status` | Managed memory backends for Hermes | [runbook](docs/runbook.md) |
 | `agx ollama configure/status/clear` | Point the toolkit at an **external** Ollama / OpenAI-compatible endpoint | [runbook](docs/runbook.md) |
@@ -172,7 +172,7 @@ Every command supports `--json` (machine-readable output) and `--yes` (skip conf
 Two distinct ways Hermes can use Codex, both supported — but authenticated differently:
 
 1. **As an LLM provider** (`model.provider: openai-codex`): authenticate **inside the container** — `agx exec <name> -- hermes auth add openai-codex --type oauth --no-browser` (device-code flow; open the URL on any browser logged into your ChatGPT account). Hermes owns that credential and its refresh cycle in the agent's `/opt/data/auth.json`. The toolkit no longer mounts `<data-dir>/.codex` into the runtime container: the old "import bridge" shared one single-use OAuth refresh chain between the host file and the agent, so refreshing either invalidated the other. Expect the subscription chain to die every few weeks anyway (upstream bug) — set `fallback_providers` and `agx doctor-cron install --mail …`.
-2. **As a coding skill** (the bundled `autonomous-ai-agents/codex` skill): opt in with `agx codex skill-enable <name>`. The CLI builds a sandbox image with Codex CLI baked in and points the agent's `terminal.docker_image` at it. The sandbox container — not the Hermes runtime — is where `codex` runs when Hermes delegates coding tasks.
+2. **As a coding skill** (the bundled `autonomous-ai-agents/codex` skill): `agx codex skill-enable <name>` would build a sandbox image with Codex CLI baked in and point the agent's `terminal.docker_image` at it, so `codex` runs in Hermes' sandbox container rather than in the agent. **Currently refused:** Hermes' docker sandbox doesn't work under agx (see the [threat model](docs/threat-model.md)). The skill itself also works without the sandbox, given the `codex` CLI and a login inside the agent's container; agx doesn't set that up.
 
 OpenClaw bundles its own Codex plugin; the toolkit does **not** mount Codex into OpenClaw. Run `openclaw models auth login --provider openai --device-code` inside the container after creation.
 
@@ -206,7 +206,7 @@ See [docs/threat-model.md](docs/threat-model.md). Short version:
 
 - Outer trust boundary: the VM (multipass or libvirt backends). Under `--backend bare_metal` there is no VM — the host is the boundary, which is why bare-metal is opt-in for single-user workstations only.
 - Inner trust boundary: one Docker container per agent, rootless.
-- Hermes mounts the rootless Docker socket so it can spawn its nested sandbox — bounded by the rootless `ubuntu` user, not root.
+- No agent container gets the Docker socket, because it would hand the agent the whole daemon. As a result Hermes' docker sandbox isn't available, and the LLM's tools run inside the agent's own container.
 - The web UI is off by default; once published, it must require sign-in (`agx doctor` checks).
 
 ## Status

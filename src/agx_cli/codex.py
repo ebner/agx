@@ -7,7 +7,8 @@ toolkit dir.
 
 This module serves exactly ONE purpose: the **Codex coding skill**
 inside Hermes' nested sandbox (the bundled ``autonomous-ai-agents/codex``
-skill). Opt-in via ``agx codex skill-enable <hermes-agent>``: build a
+skill). Opt-in via ``agx codex skill-enable <hermes-agent>`` — currently
+refused, see :data:`SANDBOX_SUPPORTED` — would build a
 derived sandbox image with Codex baked in, point the agent's
 ``terminal.docker_image`` at it, and add the Codex auth as a
 sandbox-volume entry (``<vm_agents_root>/.codex:/codex:ro``) using
@@ -55,6 +56,17 @@ from agx_cli.errors import RuntimeFailure, UserError
 
 SANDBOX_IMAGE_PREFIX = "agents/hermes-sandbox-codex"
 EXPIRY_WARNING_DAYS = 7
+
+# skill_enable installs Codex into Hermes' docker sandbox
+# (``terminal.backend: docker``), which does not work under agx: the agent container has no Docker socket
+# (it would hand the agent the whole daemon), and even with one, Hermes
+# passes container-side paths (``/opt/data/...``) as bind sources that
+# the VM's daemon can't resolve (see AGENTS.md). ``skill_enable`` refuses
+# until that is solved; the implementation stays, tested with this
+# flipped, for that day. ``skill_disable`` keeps working. The Hermes
+# skill itself doesn't need the sandbox: it runs ``codex`` through the
+# terminal tool on whatever backend is configured.
+SANDBOX_SUPPORTED = False
 
 
 def _codex_home(cfg: AgentsConfig) -> Path:
@@ -309,6 +321,14 @@ def skill_enable(name: str, *, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) 
             "agx codex skill-enable only applies to Hermes agents — "
             "OpenClaw bundles its own Codex plugin (run "
             "`openclaw models auth login --provider openai-codex` inside the container)"
+        )
+    if not SANDBOX_SUPPORTED:
+        raise UserError(
+            "agx codex skill-enable is disabled: it installs Codex into Hermes' docker "
+            "sandbox (terminal.backend: docker), which doesn't work under agx — the agent "
+            "container can't start sandbox containers through the VM's Docker daemon. "
+            "Nothing was changed. (Hermes' codex skill itself only needs the `codex` CLI "
+            "and a login where the terminal tool runs.)"
         )
 
     with compose.acquire_lock(cfg.paths.host_data_dir):

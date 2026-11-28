@@ -604,3 +604,43 @@ def test_carry_user_additions_preserves_unrecognized_shapes_wholesale() -> None:
 
     assert new_fragment["depends_on"] == {"openviking-coder": {"condition": "service_started"}}
     assert new_fragment["env_file"] == "./custom.env"
+
+
+def test_reseat_drops_the_legacy_docker_socket_mount(
+    with_coder_stale_fragment: Path,
+    cfg: AgentsConfig,
+    mocker: Any,
+    vm_fs_mocks: dict[str, Any],
+) -> None:
+    """Fragments before 2026-11 mounted the rootless Docker socket (and
+    set DOCKER_HOST) in every Hermes agent. The stock fragment no longer
+    does, so the volume diff alone would carry the old entry forever as
+    a "user addition"; reseat must drop it instead."""
+    mocker.patch("agx_cli.compose_runner.stop", return_value=_ok())
+    mocker.patch("agx_cli.compose_runner.up", return_value=_ok())
+    mocker.patch("agx_cli.mp.exec_in_vm", side_effect=_stub_in_vm(vm_fs_mocks, "1000"))
+    sock = cfg.vm_runtime.docker_socket_path
+    doc = compose.read_compose_doc(cfg)
+    svc = doc["services"]["hermes-coder"]
+    svc["volumes"] = [*svc["volumes"], f"{sock}:{sock}"]
+    svc["environment"]["DOCKER_HOST"] = f"unix://{sock}"
+    compose.write_compose_atomically(cfg, doc)
+
+    payload = agents_cmd.reseat("coder", yes=True, config_path=with_coder_stale_fragment)
+
+    svc = compose.read_compose_doc(cfg)["services"]["hermes-coder"]
+    assert not any("docker.sock" in v for v in svc["volumes"])
+    assert "DOCKER_HOST" not in svc["environment"]
+    assert payload["dropped_docker_socket"] is True
+
+
+def test_carry_user_additions_drops_retired_volume_targets_only() -> None:
+    sock = "/run/user/1000/docker.sock"
+    new: dict[str, object] = {"volumes": ["./c/.data:/opt/data"]}
+    existing: dict[str, object] = {
+        "volumes": ["./c/.data:/opt/data", f"{sock}:{sock}", "/x:/notes:ro"]
+    }
+    assert agents_cmd._carry_user_additions(new, existing, retired_volumes={sock}) is True
+    assert new["volumes"] == ["./c/.data:/opt/data", "/x:/notes:ro"]
+    # The caller's existing block is not mutated.
+    assert f"{sock}:{sock}" in existing["volumes"]  # type: ignore[operator]

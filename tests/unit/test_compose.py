@@ -91,22 +91,21 @@ def test_hermes_fragment_has_required_mounts(cfg: AgentsConfig) -> None:
     # cannot write to that mount.
     assert "user" not in s
 
-    # Two required mounts: data dir, socket. NO mount of the toolkit
-    # Codex auth (a seeded copy would share a single-use OAuth refresh
-    # chain with the host copy); provider auth is done inside the
-    # container.
+    # The data dir is mounted. NO mount of the toolkit Codex auth (a
+    # seeded copy would share a single-use OAuth refresh chain with the
+    # host copy); provider auth is done inside the container.
     assert "./coder/.data:/opt/data" in s["volumes"]
-    assert "/run/user/1000/docker.sock:/run/user/1000/docker.sock" in s["volumes"]
     assert not any("/home/hermes/.codex" in v for v in s["volumes"])
+    # NO Docker socket: it hands the agent the whole daemon. Only the
+    # docker sandbox needs it, wired per agent via `agx sandbox enable`.
+    assert not any("docker.sock" in v for v in s["volumes"])
 
     # The toolkit-managed cont-init.d perms hook is bind-mounted read-only
     # so it re-applies the install-path chown + gateway-logdir pre-create on
     # every boot — the durable fix for rootless-Docker perm drift.
     assert f"./{CONT_INIT_REL}:{CONT_INIT_CONTAINER_PATH}:ro" in s["volumes"]
 
-    # DOCKER_HOST env must be set so the Hermes-bundled docker CLI finds
-    # the rootless socket.
-    assert s["environment"]["DOCKER_HOST"] == "unix:///run/user/1000/docker.sock"
+    assert "DOCKER_HOST" not in s["environment"]
 
     # HOME is the runtime user's persisted passwd home — never the
     # container overlay, where everything written under ~ by `agx exec`
@@ -308,20 +307,6 @@ def test_llamacpp_fragment_reads_same_dir_ollama_downloads_into() -> None:
     )
     assert "./models/llama-cpp:/models:ro" in s["volumes"]
     assert "/models/Llama-3.2-3B-Q4_K_M.gguf" in s["command"]
-
-
-def test_hermes_socket_path_comes_from_config(tmp_path: Path) -> None:
-    cfg = AgentsConfig(
-        paths=PathsConfig(host_data_dir=str(tmp_path / "data")),
-        vm_runtime=VmRuntimeConfig(
-            docker_socket_path="/run/user/1234/docker.sock",
-            ubuntu_uid=1234,
-            ubuntu_gid=1234,
-        ),
-    )
-    s = hermes_service_fragment(name="c", cfg=cfg, port=8642, image_tag="v1")
-    assert "/run/user/1234/docker.sock:/run/user/1234/docker.sock" in s["volumes"]
-    assert s["environment"]["DOCKER_HOST"] == "unix:///run/user/1234/docker.sock"
 
 
 # ---------- image allowlist ----------

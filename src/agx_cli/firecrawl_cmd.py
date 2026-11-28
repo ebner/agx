@@ -2,11 +2,19 @@
 
 One Firecrawl deployment per VM, shared across every Hermes agent the
 toolkit manages. ``agx firecrawl up`` adds five docker compose
-services (api / playwright / redis / rabbitmq / postgres), generates
-the auth bits into ``<data-dir>/.env``, and auto-wires every Hermes
-agent's ``FIRECRAWL_API_KEY`` + ``FIRECRAWL_API_URL`` into
-``terminal.env_passthrough`` so both the Hermes Python tools AND the
-LLM's shell-based diagnostics see the configuration.
+services (api / playwright / redis / rabbitmq / postgres) and
+generates the auth bits into ``<data-dir>/.env``. Agents get
+``FIRECRAWL_API_KEY`` + ``FIRECRAWL_API_URL`` (OpenClaw:
+``FIRECRAWL_BASE_URL``) through ``${VAR:-}`` interpolation in their
+compose service block, i.e. in the container env, which Hermes' web
+tools read directly. An agent created before the first ``up`` only sees
+the values once its container is recreated; ``up`` names those agents.
+
+NOT through ``terminal.env_passthrough``: Hermes (seen on v0.23.4) refuses
+``FIRECRAWL_*`` there by design (credential scrubbing for the LLM's
+shell and code tools, GHSA-rhgp-j443-p4rf) and warns on every config
+load. The toolkit used to add them; ``up``/``down``/``destroy`` now
+remove those legacy entries.
 
 Pinning policy
 --------------
@@ -101,9 +109,7 @@ ARM64_EMULATED_IMAGES: tuple[str, ...] = (
 
 # Env-var names the project-level .env carries when firecrawl is up.
 # Hermes agents see API_KEY + API_URL via compose ``${VAR:-}``
-# interpolation in their service fragment; passthrough is a separate
-# Hermes-internal allowlist for the sandboxed terminal/execute_code
-# subprocesses (see hermes_config.add_env_passthrough).
+# interpolation in their service fragment.
 PROJECT_ENV_KEYS: tuple[str, ...] = (
     "FIRECRAWL_API_KEY",
     "FIRECRAWL_API_URL",
@@ -111,10 +117,11 @@ PROJECT_ENV_KEYS: tuple[str, ...] = (
     "FIRECRAWL_POSTGRES_PASSWORD",
 )
 
-# Subset that's also propagated into Hermes' env_passthrough — only the
-# pair the agent's tools actually use, not the internal-only
-# BULL/POSTGRES secrets that are for the Firecrawl stack itself.
-AGENT_PASSTHROUGH_KEYS: tuple[str, ...] = (
+# The pair a Hermes agent's container env needs (not the internal-only
+# BULL/POSTGRES secrets that are for the Firecrawl stack itself). The
+# toolkit used to also add these to ``terminal.env_passthrough``, which
+# Hermes refuses for them; ``_drop_legacy_passthrough`` removes them.
+HERMES_ENV_KEYS: tuple[str, ...] = (
     "FIRECRAWL_API_KEY",
     "FIRECRAWL_API_URL",
 )
@@ -163,9 +170,7 @@ def clear_state(cfg: AgentsConfig) -> None:
 
 def is_installed(cfg: AgentsConfig) -> bool:
     """True iff the project compose has firecrawl services AND the state
-    file says we own them. Used by ``agx create`` to decide whether
-    to auto-wire a new agent's passthrough.
-    """
+    file says we own them."""
     state = read_state(cfg)
     if "images" not in state:
         return False
@@ -192,11 +197,10 @@ def up(
     compose entries, populate project ``.env`` secrets, ``compose up``,
     probe ``firecrawl-api`` until it answers (bounded wait — the api has
     no healthcheck and ``up -d`` wouldn't wait on one anyway), and only
-    then add the FIRECRAWL_API_KEY / FIRECRAWL_API_URL pair to each
-    Hermes agent's ``terminal.env_passthrough`` so the wiring is visible
-    to sandboxed tools too. A failed up / probe raises
-    :class:`RuntimeFailure` (exit 2 — the documented exit-code contract)
-    after persisting the degraded state; nothing new is wired.
+    then report the agents that have the configuration in their
+    container env (and those that need a recreate first). A failed up /
+    probe raises :class:`RuntimeFailure` (exit 2 — the documented
+    exit-code contract) after persisting the degraded state.
 
     ``upgrade=True`` re-resolves digests against the upstream floating
     tags, even if a state file already exists.
@@ -234,6 +238,9 @@ def up(
             else:
                 images = _resolve_digests(cfg)
             state = {"images": images, "api_url": API_URL_IN_VM}
+        # The stack is wanted again; doctor stops treating it as a
+        # deliberate `down` (a failed up leaves it degraded instead).
+        state.pop("stopped", None)
 
         _ensure_project_env(cfg)
         _ensure_postgres_dir(cfg)
@@ -249,9 +256,7 @@ def up(
         # up: a failed up must NOT make the retry re-resolve floating
         # tags — that would be an unintended upgrade (see module
         # docstring). ``degraded`` marks a stack whose api never came
-        # up healthy; it's cleared once the probe below passes, and it
-        # keeps ``ensure_agent_wired`` (the `agx create` hook) from
-        # advertising a dead stack to new agents in the meantime.
+        # up healthy; it's cleared once the probe below passes.
         state["degraded"] = True
         write_state(cfg, state)
 
@@ -285,15 +290,14 @@ def up(
         raise RuntimeFailure(
             f"firecrawl did not start: {failure_reason}. "
             "Digests stay pinned in .firecrawl-state.json; re-run "
-            "`agx firecrawl up` to retry without re-resolving. "
-            "No new agents were wired."
+            "`agx firecrawl up` to retry without re-resolving."
         )
 
     with compose.acquire_lock(cfg.paths.host_data_dir):
         # Revalidate before committing success: the up/probe window ran
         # lock-free, so another mutating command may have interleaved.
         # Committing the stale local `state` blindly would resurrect a
-        # destroyed stack's state file and wire agents to nothing.
+        # destroyed stack's state file.
         current = read_state(cfg)
         if "images" not in current or not _firecrawl_services_in_compose(cfg):
             # `agx firecrawl destroy` (or equivalent teardown) won the
@@ -303,7 +307,7 @@ def up(
                 "firecrawl came up healthy, but a concurrent command tore "
                 "the stack down during the start window (state file or "
                 "compose services are gone — `agx firecrawl destroy`?). "
-                "Nothing was rewritten and no agents were wired; re-run "
+                "Nothing was rewritten; re-run "
                 "`agx firecrawl up` if the stack is still wanted."
             )
         if current["images"] == images:
@@ -323,20 +327,18 @@ def up(
         images = current["images"]
         api_url = str(current.get("api_url") or state["api_url"])
 
-        # Auto-wire every existing Hermes agent's passthrough — only now
-        # that the stack is observably serving. OpenClaw agents are wired
-        # purely via compose-fragment env interpolation (no passthrough
-        # analogue) — see ``compose.openclaw_service_fragment``.
-        wired_hermes = _ensure_all_agents_wired(cfg)
+        _drop_legacy_passthrough_all(cfg)
 
-    wired_openclaw = _openclaw_agents_with_env(cfg)
-    wired = wired_hermes + wired_openclaw
+    wired = _list_wired_agents(cfg)
+    wired_openclaw = [a for a in wired if a in _openclaw_agents_with_env(cfg)]
     stale = _agents_with_stale_fragment(cfg)
+    needs_recreate = [a for a in wired if not _container_has_env(cfg, a)]
     payload: dict[str, Any] = {
         "running": True,
         "api_url": api_url,
         "wired_agents": wired,
         "stale_agents": stale,
+        "needs_recreate": needs_recreate,
         "images": images,
     }
     human_lines = [
@@ -361,13 +363,20 @@ def up(
             "both Hermes and OpenClaw) to regenerate the service block."
             "\nAffected:\n  " + "\n  ".join(stale)
         )
+    if needs_recreate:
+        ui.warn(
+            "These agents' containers predate the firecrawl settings, so they "
+            "don't have them yet (compose fills them in when a container is "
+            "created). Run `agx reseat <name>` to recreate each one."
+            "\nAffected:\n  " + "\n  ".join(needs_recreate)
+        )
     return payload
 
 
 def down(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> None:
-    """Stop the firecrawl stack — keeps the postgres data, removes the
-    agent passthrough wiring so the LLM's diagnostics correctly report
-    "not configured" again.
+    """Stop the firecrawl stack — keeps the postgres data and the
+    agents' configuration, and records the stop so doctor's
+    ``firecrawl_running`` check treats it as deliberate.
     """
     cfg = cfg_mod.load(config_path)
     if not is_installed(cfg):
@@ -378,7 +387,10 @@ def down(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> None:
         if services:
             compose_runner.stop(cfg, *services)
             compose_runner.rm(cfg, *services)
-        _drop_all_agents_wired(cfg)
+        state = read_state(cfg)
+        state["stopped"] = True
+        write_state(cfg, state)
+        _drop_legacy_passthrough_all(cfg)
 
     ui.emit({"running": False}, human="firecrawl: stopped (postgres data preserved)")
 
@@ -389,8 +401,9 @@ def destroy(
     config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH,
 ) -> None:
     """Tear down completely: stop, drop compose entries, wipe state file,
-    drop project ``.env`` keys, drop agent passthrough wiring, delete
-    the postgres data dir.
+    drop project ``.env`` keys (so agents' interpolated values go empty
+    on their next recreate), drop legacy passthrough entries, delete the
+    postgres data dir.
     """
     cfg = cfg_mod.load(config_path)
     if not yes and not ui.confirm(
@@ -412,7 +425,7 @@ def destroy(
                 del compose_services[svc_name]
         compose.write_compose_atomically(cfg, doc)
 
-        _drop_all_agents_wired(cfg)
+        _drop_legacy_passthrough_all(cfg)
         _drop_project_env_keys(cfg)
         clear_state(cfg)
         _remove_postgres_dir(cfg)
@@ -551,28 +564,6 @@ def logs(
         raise UserError(f"unknown firecrawl service {target!r}")
     result = compose_runner.logs(cfg, target, follow=follow, since=since)
     ui.emit({"service": target, "logs": result.stdout}, human=result.stdout.rstrip())
-
-
-# ---------- helpers exposed to agents_cmd.create ----------
-
-
-def ensure_agent_wired(cfg: AgentsConfig, agent_name: str) -> None:
-    """Add the FIRECRAWL_API_KEY / FIRECRAWL_API_URL pair to a single
-    agent's ``terminal.env_passthrough`` — called from ``agx create``
-    so a new Hermes agent auto-picks-up firecrawl when it's already up.
-
-    No-op when firecrawl isn't installed. Also a no-op while the state
-    file carries the ``degraded`` flag (last ``up`` never saw the api
-    healthy) — don't advertise a dead stack to a brand-new agent.
-    Idempotent on the agent side (``hermes_config.add_env_passthrough``
-    deduplicates).
-    """
-    if not is_installed(cfg):
-        return
-    if read_state(cfg).get("degraded"):
-        return
-    ui.progress(f"firecrawl detected — wiring FIRECRAWL_* env passthrough for {agent_name!r}...")
-    _wire_agent(cfg, agent_name)
 
 
 # ---------- internals ----------
@@ -768,7 +759,7 @@ def _agents_with_stale_fragment(cfg: AgentsConfig) -> list[str]:
     yet have the firecrawl interpolation entries.
 
     Hermes needs ``FIRECRAWL_API_KEY`` + ``FIRECRAWL_API_URL`` (see
-    ``AGENT_PASSTHROUGH_KEYS``); OpenClaw needs ``FIRECRAWL_API_KEY``
+    ``HERMES_ENV_KEYS``); OpenClaw needs ``FIRECRAWL_API_KEY``
     + ``FIRECRAWL_BASE_URL`` (see ``OPENCLAW_ENV_KEYS``). Both classes
     were originally created before the firecrawl wiring landed in
     their respective service fragment templates.
@@ -793,7 +784,7 @@ def _agents_with_stale_fragment(cfg: AgentsConfig) -> list[str]:
             continue
         env = svc.get("environment") or {}
         if svc_name.startswith("hermes-"):
-            required = AGENT_PASSTHROUGH_KEYS
+            required = HERMES_ENV_KEYS
             prefix = "hermes-"
         elif svc_name.startswith("openclaw-"):
             required = OPENCLAW_ENV_KEYS
@@ -810,81 +801,88 @@ def _hermes_agents(cfg: AgentsConfig) -> list[str]:
     return [s[len("hermes-") :] for s in (doc.get("services") or {}) if s.startswith("hermes-")]
 
 
-def _openclaw_agents_with_env(cfg: AgentsConfig) -> list[str]:
-    """OpenClaw agents whose compose fragment has the firecrawl env
-    interpolation entries. Used as the OpenClaw side of "wired
-    agents" — there's no ``terminal.env_passthrough`` analogue to
-    check, so fragment presence IS the wiring on the toolkit side.
-    Whether OpenClaw's bundled Firecrawl *plugin* is also enabled
-    is a question for ``openclaw configure`` — out of the toolkit's
-    scope.
-    """
+def _agents_with_env(cfg: AgentsConfig, prefix: str, keys: tuple[str, ...]) -> list[str]:
+    """Agents of one type whose compose fragment carries the firecrawl
+    env interpolation entries."""
     try:
         doc = compose.read_compose_doc(cfg)
     except (RuntimeFailure, UserError):
         return []
     out: list[str] = []
     for svc_name, svc in (doc.get("services") or {}).items():
-        if not svc_name.startswith("openclaw-") or not isinstance(svc, dict):
+        if not svc_name.startswith(prefix) or not isinstance(svc, dict):
             continue
         env = svc.get("environment") or {}
-        if all(k in env for k in OPENCLAW_ENV_KEYS):
-            out.append(svc_name[len("openclaw-") :])
+        if all(k in env for k in keys):
+            out.append(svc_name[len(prefix) :])
     return out
 
 
-def _ensure_all_agents_wired(cfg: AgentsConfig) -> list[str]:
-    wired: list[str] = []
-    for agent in _hermes_agents(cfg):
-        _wire_agent(cfg, agent)
-        wired.append(agent)
-    return wired
-
-
-def _drop_all_agents_wired(cfg: AgentsConfig) -> None:
-    for agent in _hermes_agents(cfg):
-        _unwire_agent(cfg, agent)
-
-
-def _wire_agent(cfg: AgentsConfig, agent_name: str) -> None:
-    doc = hermes_config.read_doc(cfg, agent_name)
-    for key in AGENT_PASSTHROUGH_KEYS:
-        hermes_config.add_env_passthrough(doc, key)
-    hermes_config.write_atomically(cfg, agent_name, doc)
-
-
-def _unwire_agent(cfg: AgentsConfig, agent_name: str) -> None:
-    doc = hermes_config.read_doc(cfg, agent_name)
-    for key in AGENT_PASSTHROUGH_KEYS:
-        hermes_config.remove_env_passthrough(doc, key)
-    hermes_config.write_atomically(cfg, agent_name, doc)
+def _openclaw_agents_with_env(cfg: AgentsConfig) -> list[str]:
+    """OpenClaw agents with the firecrawl env entries. Whether
+    OpenClaw's bundled Firecrawl *plugin* is also enabled is a question
+    for ``openclaw configure`` — out of the toolkit's scope."""
+    return _agents_with_env(cfg, "openclaw-", OPENCLAW_ENV_KEYS)
 
 
 def _list_wired_agents(cfg: AgentsConfig) -> list[str]:
-    """Agents whose toolkit-side firecrawl wiring is in place.
-
-    Hermes: ``terminal.env_passthrough`` contains the API key/URL
-    pair (the most restrictive Hermes-side check — passthrough is
-    added only after the compose env interpolation is present, so
-    this also implies the container env is wired).
-
-    OpenClaw: compose service fragment has the env interpolation
-    entries. There's no passthrough analogue to check. Note that
-    "wired" here means the toolkit has done its part; the OpenClaw
-    bundled Firecrawl plugin still needs ``plugins.entries.firecrawl
-    .enabled: true`` flipped via ``openclaw configure``.
+    """Agents configured to use the stack: their compose fragment
+    interpolates the firecrawl env AND the project ``.env`` has a key to
+    interpolate (``destroy`` drops it). Says nothing about whether the
+    running container has the values yet — see :func:`_container_has_env`.
+    For OpenClaw the bundled plugin still needs enabling in-container.
     """
-    out: list[str] = []
+    if not sidecar.read_project_env(cfg).get("FIRECRAWL_API_KEY"):
+        return []
+    return _agents_with_env(cfg, "hermes-", HERMES_ENV_KEYS) + _openclaw_agents_with_env(cfg)
+
+
+def _container_has_env(cfg: AgentsConfig, agent: str) -> bool:
+    """True when the agent's running container has a non-empty
+    ``FIRECRAWL_API_KEY`` (values interpolate at container create, so a
+    container from before the first ``up`` has an empty one). Only the
+    emptiness is checked; values are never printed. A container that
+    can't be inspected counts as having it — no false recreate hint."""
+    container = f"hermes-{agent}" if agent in _hermes_agents(cfg) else f"openclaw-{agent}"
+    result = mp.exec_in_vm(
+        cfg.vm.name,
+        "docker",
+        "inspect",
+        "--format",
+        "{{range .Config.Env}}{{println .}}{{end}}",
+        container,
+        check=False,
+    )
+    if result.returncode != 0:
+        return True
+    for line in result.stdout.splitlines():
+        name, _, value = line.partition("=")
+        if name == "FIRECRAWL_API_KEY":
+            return bool(value)
+    return False
+
+
+def _drop_legacy_passthrough_all(cfg: AgentsConfig) -> None:
     for agent in _hermes_agents(cfg):
-        try:
-            doc = hermes_config.read_doc(cfg, agent)
-        except (RuntimeFailure, UserError):
-            continue
+        _drop_legacy_passthrough(cfg, agent)
+
+
+def _drop_legacy_passthrough(cfg: AgentsConfig, agent_name: str) -> None:
+    """Remove the ``FIRECRAWL_*`` entries older toolkit versions put in
+    the agent's ``terminal.env_passthrough`` (Hermes refuses them there).
+    Writes only when there is something to remove; best-effort, since a
+    config.yaml that can't be read or written mustn't fail the stack
+    operation around it."""
+    try:
+        doc = hermes_config.read_doc(cfg, agent_name)
         passthrough = (doc.get("terminal") or {}).get("env_passthrough") or []
-        if all(k in passthrough for k in AGENT_PASSTHROUGH_KEYS):
-            out.append(agent)
-    out.extend(_openclaw_agents_with_env(cfg))
-    return out
+        if not any(k in passthrough for k in HERMES_ENV_KEYS):
+            return
+        for key in HERMES_ENV_KEYS:
+            hermes_config.remove_env_passthrough(doc, key)
+        hermes_config.write_atomically(cfg, agent_name, doc)
+    except (RuntimeFailure, UserError) as e:
+        ui.warn(f"could not drop legacy FIRECRAWL_* env_passthrough for {agent_name!r}: {e}")
 
 
 def _container_stats(cfg: AgentsConfig, services: list[str]) -> dict[str, dict[str, str]]:

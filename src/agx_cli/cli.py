@@ -1118,7 +1118,7 @@ def codex_status() -> None:
 @codex_group.command("skill-enable")
 @click.argument("name")
 def codex_skill_enable(name: str) -> None:
-    """Enable the Codex coding skill for a Hermes agent (build sandbox image)."""
+    """Install Codex into Hermes' docker sandbox (refused: the sandbox doesn't work)."""
     _run(codex_mod.skill_enable, name)
 
 
@@ -1673,10 +1673,13 @@ def mount_group() -> None:
     """Give an agent access to specific host folders.
 
     Adds a per-agent host→VM→container mount chain. Read-only by
-    default. ``--target sandbox`` (Hermes only) also exposes the
-    folder to the LLM's shell tools via ``terminal.docker_volumes``;
-    ``--target both`` does both runtime + sandbox. The default per
-    agent type is ``both`` for Hermes, ``runtime`` for OpenClaw.
+    default. ``--target runtime`` mounts the folder into the agent's
+    container, where the LLM's shell tools also run. ``--target
+    sandbox`` (Hermes only) writes ``terminal.docker_volumes``, which
+    only Hermes' docker sandbox reads — and that sandbox doesn't work
+    under agx, so it reaches nothing today. ``--target both`` does
+    both. The default per agent type is ``both`` for Hermes,
+    ``runtime`` for OpenClaw.
     """
 
 

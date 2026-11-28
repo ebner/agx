@@ -28,12 +28,6 @@
 │     .journal/               │   │  ┌──────────────┐ ┌─────────────┐│  │
 │                             │   │  │ hermes-coder │ │openclaw-…   ││  │
 │                             │   │  │ (container)  │ │(container)  ││  │
-│                             │   │  │              │ │             ││  │
-│                             │   │  │  spawns ↓    │ │             ││  │
-│                             │   │  │ ┌──────────┐ │ │             ││  │
-│                             │   │  │ │ sandbox  │ │ │             ││  │
-│                             │   │  │ │ container│ │ │             ││  │
-│                             │   │  │ └──────────┘ │ │             ││  │
 │                             │   │  └──────────────┘ └─────────────┘│  │
 │                             │   └──────────────────────────────────┘  │
 │        ▼                                                              │
@@ -44,7 +38,7 @@
 
 Under `--backend bare_metal` the VM box disappears: the rootless Docker
 daemon runs directly on the host, `vm_agents_root` *is* the host
-data-dir, and the same container topology (agents + nested sandboxes)
+data-dir, and the same container topology (one container per agent)
 applies unchanged.
 
 ## The pluggable-backend layer
@@ -70,8 +64,7 @@ plus the dispatcher, never to `mp.py` alone.
 | Host | Trusted | Runs the CLI, owns the data-dir, runs duplicity. |
 | VM (multipass / libvirt backends) | Semi-trusted | Outer sandbox. Break-out from a container ends here. **Absent on `bare_metal`** — the host becomes the boundary (see [threat-model.md](threat-model.md)). |
 | Rootless Docker daemon | User-scoped | Runs as VM's `ubuntu` (the host user on bare-metal), never root. |
-| Per-agent container | Untrusted | Executes LLM-generated commands. |
-| Hermes nested sandbox | Most untrusted | Spawned ad-hoc by Hermes for tool calls. |
+| Per-agent container | Untrusted | Executes LLM-generated commands. Gets no Docker socket, so Hermes' docker sandbox isn't available ([threat model](threat-model.md#1-no-docker-socket-in-agent-containers)). |
 
 ## Data flow
 
@@ -118,7 +111,7 @@ The cost is 9p/virtiofs mount overhead for SQLite-heavy workloads. The opt-out i
 | `outdated_cmd.py` | `agx outdated`: classify each agent against the latest GitHub Releases tag (current / outdated / unknown). |
 | `export_cmd.py` | export / import / host-cron integration. Auto-prunes the default backups dir to `[export_cron].keep_last`. |
 | `archive.py` | Archive naming shared by exports and upgrade snapshots (suffix + exact `<name>-<utc>` match); the archives themselves are written by `tar --zstd` in the VM. |
-| `codex.py` | Codex login / status / skill-enable / skill-disable — the sandbox *skill* only; provider auth is in-container `hermes auth add`. `refresh` retired (hidden stub). |
+| `codex.py` | Codex login / status / skill-enable / skill-disable — the sandbox *skill* only; provider auth is in-container `hermes auth add`. `skill-enable` refuses while Hermes' docker sandbox doesn't work under agx (`SANDBOX_SUPPORTED`). `refresh` retired (hidden stub). |
 | `doctor_cron.py` | `agx doctor-cron {install,uninstall,status,run}` — host cron running doctor, mails on state change via host `sendmail`. |
 | `backup_tags.py` | `CACHEDIR.TAG` markers that keep the data dir's rebuildable directories (VM disk, image cache, staging, rollback tarballs, models) out of host backups. |
 | `update_notify.py` | Upstream-release notices sent by doctor-cron: which agents can be upgraded, the releases in between, condensed release notes. |
@@ -137,5 +130,5 @@ The cost is 9p/virtiofs mount overhead for SQLite-heavy workloads. The opt-out i
 | `edit_cmd.py` | `agx edit <agent> <path>` — edit a Hermes text file in `$EDITOR` through `docker compose exec`; no host access to the data dir needed; `config.yaml` forced through the validated writer. |
 | `permissions.py` | POSIX-ACL helpers for `agx mount add` (host folders the user owns): subuid math, setfacl argv builders, ACL-support probe — plus `run_with_sudo`, the printed-and-confirmed host sudo runner. Not used on agent data dirs. |
 | `fixperms_cmd.py` | `agx fix-perms <agent>`: stops, force-removes, recreates the container so the entrypoint runs fresh, then chowns `/opt/data` to the resulting hermes uid and chmods it 755 so the toolkit's `agx exec` (uid 1000) can traverse. Remediation for the recurring "files at uid 10000, EACCES" bug. Also owns `chown_hermes_install_paths` for image-baked paths. |
-| `firecrawl_cmd.py` | Self-hosted Firecrawl stack (5 containers, project-level). `up/down/status/destroy/logs`. Resolves upstream floating tags to `@sha256:…` digests on first run, writes to `<data-dir>/.firecrawl-state.json`, health-probes the api before wiring agents. Auto-wires every Hermes agent's `terminal.env_passthrough` with `FIRECRAWL_API_KEY`/`FIRECRAWL_API_URL`. `agx create` checks `is_installed(cfg)` and auto-wires fresh Hermes agents. |
+| `firecrawl_cmd.py` | Self-hosted Firecrawl stack (5 containers, project-level). `up/down/status/destroy/logs`. Resolves upstream floating tags to `@sha256:…` digests on first run, writes to `<data-dir>/.firecrawl-state.json`, health-probes the api before reporting success. Agents get `FIRECRAWL_API_KEY`/`FIRECRAWL_API_URL` through compose env interpolation; `up` names agents whose container predates the settings. |
 | `conversations_cmd.py` | `agx conversations {status,export}` — read-only session stats from Hermes' `/opt/data/state.db` + Markdown transcript export (see [migration.md](migration.md)). |

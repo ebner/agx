@@ -6,6 +6,19 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 
 ## [Unreleased]
 
+### Security
+- Hermes containers no longer get the rootless Docker socket or `DOCKER_HOST`. Anyone who gets root in an agent container could use it to control the whole Docker daemon, and through it every agent's data and secrets (on `bare_metal`: the host user's files). Nothing else in the agent could use it. **reseat**; until then `agx doctor` warns (`<name>.docker_socket`).
+
+### Changed
+- `agx doctor` fails a Hermes agent set to `terminal.backend: docker`: Hermes' docker sandbox doesn't work under agx, so the agent's terminal tools fail. The check used to fail with a "permission denied" from `docker ps` instead.
+- Firecrawl reaches agents only through their container environment, which is what Hermes' web tools read. `agx firecrawl up` and `agx create` no longer add `FIRECRAWL_API_KEY`/`FIRECRAWL_API_URL` to `terminal.env_passthrough`: Hermes refuses them there and logged a warning on every config load. `up`, `down` and `destroy` remove the entries older versions added.
+- `agx firecrawl up` names agents whose container was created before the stack existed and so doesn't have the settings yet (`agx reseat <name>` recreates it).
+- `agx firecrawl down` leaves agents configured and records the stop, so `agx doctor` stays quiet about a deliberately stopped stack. A stack stopped with an older agx has no such record, so doctor warns about it once: run `agx firecrawl up` and `down` again.
+- `agx codex skill-enable` refuses: it installs Codex into that sandbox, so it never worked. `agx codex skill-disable` still restores the sandbox image of an earlier enable; it leaves `terminal.backend` as it is, so switch an agent left on `docker` back to `local` as `agx doctor` describes.
+
+### Fixed
+- `agx remove` failed halfway through for an agent with `agx mount` entries or hand-added settings in `docker-compose.override.yml`: compose rejects an override block for a service that is gone. `remove` now deletes the `agx mount` entries and refuses up front, naming the block, while your own settings are there. `agx rename` moves the agent's override block to the new name, and refuses while the agent has `agx mount` entries.
+
 ## [0.3.0] - 2026-11-24
 
 ### Added

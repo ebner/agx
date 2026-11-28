@@ -240,6 +240,27 @@ def write_override_atomically(cfg: AgentsConfig, doc: Any) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def rename_override_service(cfg: AgentsConfig, old_svc: str, new_svc: str) -> bool:
+    """Move ``old_svc``'s override block to ``new_svc``, keys untouched
+    (``agx rename``). Returns True iff it moved something. Idempotent:
+    a block already under the new name (a resumed rename) is left as
+    is. Caller holds the lock and must run this BEFORE the main compose
+    renames the service: the main write validates the merged view, and
+    an override block for a service the main file lacks fails it."""
+    doc = read_override_doc(cfg)
+    services = doc.get("services") or {}
+    if old_svc not in services:
+        return False
+    if new_svc in services:
+        raise UserError(
+            f"{OVERRIDE_FILENAME} has blocks for both {old_svc!r} and {new_svc!r}; "
+            f"merge them by hand and re-run"
+        )
+    services[new_svc] = services.pop(old_svc)
+    write_override_atomically(cfg, doc)
+    return True
+
+
 def _transfer_override_to_vm(cfg: AgentsConfig, src: Path) -> None:
     """Mirror a host file into the VM as ``<vm_agents_root>/docker-compose.override.yml``
     via stage → atomic ``mv`` (``--data-dir-in-vm`` only; the VM project
@@ -533,8 +554,14 @@ def hermes_service_fragment(
     """Compose service block for a Hermes agent.
 
     Mounts the per-agent data dir at /opt/data ($HERMES_HOME for the
-    official image), the rootless Docker socket so Hermes can spawn its
-    nested sandbox, and the toolkit's cont-init perms hook.
+    official image) and the toolkit's cont-init perms hook.
+
+    Deliberately NO Docker socket: whoever can use it controls the whole
+    daemon (every agent's data and secrets). Only Hermes' docker sandbox
+    (``terminal.backend: docker``) would need it, and that sandbox does
+    not work under agx (see AGENTS.md). Before 2026-11 every fragment
+    carried it anyway; ``agx reseat`` drops that old entry and doctor's
+    ``docker_socket`` check flags agents that still have it.
 
     Deliberately NO mount of the toolkit-scoped ``<data-dir>/.codex``: a
     Hermes agent authenticates its ``openai-codex`` provider inside the
@@ -559,7 +586,6 @@ def hermes_service_fragment(
     ``/opt/hermes/bin`` wrapper). Tool subprocesses get Hermes'
     per-profile ``$HERMES_HOME/home`` on top of that.
     """
-    socket_path = cfg.vm_runtime.docker_socket_path
     return {
         "image": f"{HERMES_IMAGE_BASE}:{image_tag}",
         "container_name": f"hermes-{name}",
@@ -568,7 +594,6 @@ def hermes_service_fragment(
         "ports": [f"127.0.0.1:{port}:8642"],
         "volumes": [
             f"./{name}/.data:/opt/data",
-            f"{socket_path}:{socket_path}",
             # Toolkit-managed perms hook. Runs as root on every boot to
             # chown image-baked install paths + pre-create the gateway
             # logdir, so rootless-Docker perm drift no longer needs a
@@ -583,7 +608,6 @@ def hermes_service_fragment(
         # never trips on a missing path.
         "env_file": [f"./{name}/.env"],
         "environment": {
-            "DOCKER_HOST": f"unix://{socket_path}",
             # The runtime user's passwd home — ON the bind mount, so what
             # `docker exec` processes (`agx exec` sessions) write under ~
             # survives recreates; a HOME on the container overlay would be

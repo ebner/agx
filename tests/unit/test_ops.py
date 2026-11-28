@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -662,30 +663,48 @@ def test_doctor_load_check_fails_on_severe_oversub(with_coder: Path, mocker) -> 
         ops.doctor(config_path=with_coder)
 
 
-def test_doctor_skips_docker_socket_when_backend_local(with_coder: Path, mocker) -> None:
-    """When the agent's terminal.backend is `local` (Hermes default),
-    the nested-sandbox docker socket is irrelevant — failing to
-    reach it would be a false positive. The check must skip with
-    a clear note instead.
-    """
-    from agx_cli import hermes_config
-
-    cfg = cfg_mod.load(with_coder)
-    doc = hermes_config.read_doc(cfg, "coder")
-    if "terminal" not in doc:
-        doc["terminal"] = {}
-    doc["terminal"]["backend"] = "local"
-    hermes_config.write_atomically(cfg, "coder", doc)
-
+def _docker_socket_check(with_coder: Path, mocker, backend: str) -> Any:
     _stub_minimal_doctor(mocker)
+    # The stub above answers every VM exec, config.yaml reads included,
+    # so the agent's backend is injected at the reader.
+    mocker.patch("agx_cli.ops._hermes_terminal_backend", return_value=backend)
     mocker.patch(
         "agx_cli.compose_runner.ps",
         return_value=_ok(json.dumps([{"Service": "hermes-coder", "State": "running"}])),
     )
-    report = ops.doctor(config_path=with_coder)
+    report = ops.doctor(config_path=with_coder, raise_on_fail=False)
     [check] = [c for c in report.checks if c.name == "coder.docker_socket"]
+    return check
+
+
+def test_doctor_docker_socket_ok_for_a_fresh_agent(with_coder: Path, mocker) -> None:
+    """A new agent has no socket and runs Hermes' default local terminal."""
+    check = _docker_socket_check(with_coder, mocker, "local")
     assert check.status == "ok"
-    assert "skipped" in check.detail
+    assert "not mounted" in check.detail
+
+
+def test_doctor_docker_socket_warns_on_legacy_mount(
+    with_coder: Path, cfg: AgentsConfig, mocker
+) -> None:
+    """Fragments before 2026-11 mounted the socket in every Hermes agent;
+    doctor names `agx reseat` as the fix."""
+    doc = compose.read_compose_doc(cfg)
+    sock = cfg.vm_runtime.docker_socket_path
+    doc["services"]["hermes-coder"]["volumes"].append(f"{sock}:{sock}")
+    compose.write_compose_atomically(cfg, doc)
+
+    check = _docker_socket_check(with_coder, mocker, "local")
+    assert check.status == "warn"
+    assert "agx reseat coder" in check.detail
+
+
+def test_doctor_docker_socket_fails_on_docker_backend(with_coder: Path, mocker) -> None:
+    """Hermes' docker sandbox doesn't work under agx — the terminal tools
+    fail — so doctor fails and says how to switch back."""
+    check = _docker_socket_check(with_coder, mocker, "docker")
+    assert check.status == "fail"
+    assert "terminal.backend" in check.detail
     assert "local" in check.detail
 
 
@@ -1037,11 +1056,9 @@ def test_doctor_firecrawl_ok_when_not_installed(cfg: AgentsConfig, mocker) -> No
     assert "not installed" in check.detail
 
 
-def test_doctor_firecrawl_quiet_after_deliberate_down(cfg: AgentsConfig, mocker) -> None:
-    """``agx firecrawl down`` leaves the compose blocks but drops the
-    agent wiring. A stopped + unwired stack is an intentional stop, not
-    a regression — stay at ok so doctor doesn't nag.
-    """
+def test_doctor_firecrawl_quiet_when_stopped_and_unwired(cfg: AgentsConfig, mocker) -> None:
+    """Compose blocks but no agent wired (no key in the project .env):
+    nothing depends on the stack, so doctor doesn't nag."""
     from agx_cli.ops import DoctorReport, _check_firecrawl_running
 
     mocker.patch(
@@ -1713,3 +1730,24 @@ def test_doctor_credential_pool_ok_and_edge_cases(
         cfg, with_coder, mocker, json.dumps({"active_provider": "x", "credential_pool": {}})
     )
     assert check.status == "warn" and "no pooled credential" in check.detail
+
+
+def test_doctor_firecrawl_quiet_after_deliberate_down(cfg: AgentsConfig, mocker) -> None:
+    """`agx firecrawl down` records `stopped`; agents stay wired (their
+    container env keeps the settings), so the flag is what keeps a
+    deliberate stop from reading as a migration loss."""
+    from agx_cli.ops import DoctorReport, _check_firecrawl_running
+
+    mocker.patch(
+        "agx_cli.firecrawl_cmd._firecrawl_services_in_compose",
+        return_value=["firecrawl-api"],
+    )
+    mocker.patch("agx_cli.firecrawl_cmd._service_running", return_value=False)
+    mocker.patch("agx_cli.firecrawl_cmd.read_state", return_value={"stopped": True})
+    mocker.patch("agx_cli.firecrawl_cmd._list_wired_agents", return_value=["coder"])
+
+    report = DoctorReport()
+    _check_firecrawl_running(cfg, report)
+    [check] = [c for c in report.checks if c.name == "firecrawl_running"]
+    assert check.status == "ok"
+    assert "agx firecrawl down" in check.detail

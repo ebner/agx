@@ -1,4 +1,4 @@
-"""firecrawl_cmd: up/down/destroy/status + agent auto-wiring."""
+"""firecrawl_cmd: up/down/destroy/status + agent env wiring."""
 
 from __future__ import annotations
 
@@ -224,22 +224,85 @@ def test_up_writes_project_env_to_vm_in_data_dir_in_vm_mode(
     assert "FIRECRAWL_POSTGRES_PASSWORD=" in env
 
 
-def test_up_wires_existing_hermes_agents_passthrough(
+def _seed_legacy_passthrough(cfg: AgentsConfig, name: str = "coder") -> None:
+    """What older toolkit versions wrote — and Hermes refuses."""
+    doc = hermes_config.read_doc(cfg, name)
+    doc.setdefault("terminal", {})["env_passthrough"] = [
+        "FIRECRAWL_API_KEY",
+        "GITHUB_TOKEN",
+        "FIRECRAWL_API_URL",
+    ]
+    hermes_config.write_atomically(cfg, name, doc)
+
+
+def _passthrough(cfg: AgentsConfig, name: str = "coder") -> list[str]:
+    path = hermes_config.config_path(cfg, name)
+    if not path.exists():
+        return []
+    doc = hermes_config.load(path)
+    return list((doc.get("terminal") or {}).get("env_passthrough") or [])
+
+
+def test_up_wires_hermes_agents_via_container_env_not_passthrough(
     with_coder: Path, cfg: AgentsConfig, mocker: Any, vm_fs_mocks: dict[str, Any]
 ) -> None:
-    """The whole point: every Hermes agent's terminal.env_passthrough
-    gets the FIRECRAWL pair so the LLM's shell-based diagnostic doesn't
-    falsely report "not configured".
+    """Hermes' web tools read FIRECRAWL_* from the container env (compose
+    interpolation). Hermes refuses them in terminal.env_passthrough, so
+    `up` never adds them there and removes what older versions added,
+    leaving the user's own entries alone.
     """
     mocker.patch("agx_cli.compose_runner.up", return_value=_ok())
     mocker.patch("agx_cli.mp.exec_in_vm", side_effect=_firecrawl_runner(vm_fs_mocks))
+    _seed_legacy_passthrough(cfg)
 
-    firecrawl_cmd.up(config_path=with_coder)
+    payload = firecrawl_cmd.up(config_path=with_coder)
 
-    doc = hermes_config.load(hermes_config.config_path(cfg, "coder"))
-    passthrough = doc["terminal"]["env_passthrough"]
-    assert "FIRECRAWL_API_KEY" in passthrough
-    assert "FIRECRAWL_API_URL" in passthrough
+    assert "coder" in payload["wired_agents"]
+    assert _passthrough(cfg) == ["GITHUB_TOKEN"]
+    env = compose.read_compose_doc(cfg)["services"]["hermes-coder"]["environment"]
+    assert env["FIRECRAWL_API_KEY"] == "${FIRECRAWL_API_KEY:-}"
+
+
+def test_up_names_agents_whose_container_predates_the_settings(
+    with_coder: Path, cfg: AgentsConfig, mocker: Any, vm_fs_mocks: dict[str, Any]
+) -> None:
+    """Interpolated values land at container create: an agent created
+    before the first `up` has an empty FIRECRAWL_API_KEY until it is
+    recreated — `up` names it instead of recreating it silently."""
+    mocker.patch("agx_cli.compose_runner.up", return_value=_ok())
+    sim = _firecrawl_runner(vm_fs_mocks)
+
+    def runner(vm_name: str, *cmd: str, check: bool = True) -> MpResult:
+        if cmd[:2] == ("docker", "inspect") and cmd[-1] == "hermes-coder":
+            return _ok("PATH=/usr/bin\nFIRECRAWL_API_KEY=\nHOME=/opt/data\n")
+        return sim(vm_name, *cmd, check=check)
+
+    mocker.patch("agx_cli.mp.exec_in_vm", side_effect=runner)
+    warn = mocker.spy(firecrawl_cmd.ui, "warn")
+
+    payload = firecrawl_cmd.up(config_path=with_coder)
+
+    assert payload["needs_recreate"] == ["coder"]
+    assert any("agx reseat" in c.args[0] for c in warn.call_args_list)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "rc", "expected"),
+    [
+        ("A=1\nFIRECRAWL_API_KEY=fc-x\n", 0, True),
+        ("A=1\nFIRECRAWL_API_KEY=\n", 0, False),
+        ("A=1\n", 0, False),
+        ("", 1, True),  # can't inspect → no false recreate hint
+    ],
+)
+def test_container_has_env(
+    with_coder: Path, cfg: AgentsConfig, mocker: Any, stdout: str, rc: int, expected: bool
+) -> None:
+    mocker.patch(
+        "agx_cli.mp.exec_in_vm",
+        return_value=MpResult(stdout=stdout, stderr="", returncode=rc),
+    )
+    assert firecrawl_cmd._container_has_env(cfg, "coder") is expected
 
 
 def test_up_reports_openclaw_agents_as_wired_via_fragment_env(
@@ -393,7 +456,7 @@ def test_up_reconstruction_still_gates_on_health_probe(
 
     resolve_spy = mocker.patch("agx_cli.firecrawl_cmd._resolve_digests")
     mocker.patch("agx_cli.firecrawl_cmd._wait_api_healthy", return_value=False)
-    wire_spy = mocker.patch("agx_cli.firecrawl_cmd._wire_agent")
+    wire_spy = mocker.patch("agx_cli.firecrawl_cmd._drop_legacy_passthrough_all")
 
     with pytest.raises(RuntimeFailure, match="did not become healthy") as excinfo:
         firecrawl_cmd.up(config_path=with_coder)
@@ -540,9 +603,8 @@ def test_up_emit_false_suppresses_stdout_object(
 def test_up_starts_stack_before_wiring_agents(
     with_coder: Path, cfg: AgentsConfig, mocker: Any, vm_fs_mocks: dict[str, Any]
 ) -> None:
-    """compose up (and the health probe) must come BEFORE the agent
-    wiring — otherwise a failed up leaves agents wired to a stack that
-    never served a byte.
+    """compose up (and the health probe) must come BEFORE touching the
+    agents' config — a failed up leaves their config.yaml alone.
     """
     order: list[str] = []
 
@@ -552,7 +614,7 @@ def test_up_starts_stack_before_wiring_agents(
 
     mocker.patch("agx_cli.compose_runner.up", side_effect=tracked_up)
     mocker.patch(
-        "agx_cli.firecrawl_cmd._wire_agent",
+        "agx_cli.firecrawl_cmd._drop_legacy_passthrough_all",
         side_effect=lambda *a, **k: order.append("wire"),
     )
     mocker.patch("agx_cli.mp.exec_in_vm", side_effect=_firecrawl_runner(vm_fs_mocks))
@@ -578,7 +640,7 @@ def test_up_failed_compose_up_raises_exit2_and_wires_nothing(
         "agx_cli.compose_runner.up",
         side_effect=RuntimeFailure("compose up failed (exit 1)"),
     )
-    wire_spy = mocker.patch("agx_cli.firecrawl_cmd._wire_agent")
+    wire_spy = mocker.patch("agx_cli.firecrawl_cmd._drop_legacy_passthrough_all")
     mocker.patch("agx_cli.mp.exec_in_vm", side_effect=_firecrawl_runner(vm_fs_mocks))
     emit_spy = mocker.spy(firecrawl_cmd.ui, "emit")
 
@@ -589,7 +651,6 @@ def test_up_failed_compose_up_raises_exit2_and_wires_nothing(
     # Full recovery guidance travels in the exception message.
     assert "compose up failed" in str(excinfo.value)
     assert "re-run `agx firecrawl up`" in str(excinfo.value)
-    assert "No new agents were wired" in str(excinfo.value)
     # One-JSON-object stdout contract: no payload emitted alongside the
     # raise — ui.handle_cli_errors emits the single error object.
     emit_spy.assert_not_called()
@@ -614,7 +675,7 @@ def test_up_unhealthy_probe_raises_and_wires_nothing(
 
     mocker.patch("agx_cli.compose_runner.up", return_value=_ok())
     mocker.patch("agx_cli.firecrawl_cmd._wait_api_healthy", return_value=False)
-    wire_spy = mocker.patch("agx_cli.firecrawl_cmd._wire_agent")
+    wire_spy = mocker.patch("agx_cli.firecrawl_cmd._drop_legacy_passthrough_all")
     mocker.patch("agx_cli.mp.exec_in_vm", side_effect=_firecrawl_runner(vm_fs_mocks))
 
     with pytest.raises(RuntimeFailure, match="did not become healthy") as excinfo:
@@ -653,32 +714,7 @@ def test_up_retry_after_failure_reuses_digests_and_clears_degraded(
     assert pull_count_after == pull_count_before  # no re-resolution
     state = firecrawl_cmd.read_state(cfg)
     assert "degraded" not in state
-    # And the retry DID wire the agent.
-    doc = hermes_config.load(hermes_config.config_path(cfg, "coder"))
-    assert "FIRECRAWL_API_KEY" in doc["terminal"]["env_passthrough"]
-
-
-def test_ensure_agent_wired_skips_degraded_stack(
-    with_coder: Path, cfg: AgentsConfig, mocker: Any, vm_fs_mocks: dict[str, Any]
-) -> None:
-    """`agx create`'s auto-wire hook must not advertise a stack whose
-    last up never came healthy.
-    """
-    from agx_cli.errors import RuntimeFailure
-
-    mocker.patch(
-        "agx_cli.compose_runner.up",
-        side_effect=RuntimeFailure("compose up failed"),
-    )
-    mocker.patch("agx_cli.mp.exec_in_vm", side_effect=_firecrawl_runner(vm_fs_mocks))
-    with pytest.raises(RuntimeFailure):
-        firecrawl_cmd.up(config_path=with_coder)  # leaves degraded state
-
-    firecrawl_cmd.ensure_agent_wired(cfg, "coder")
-
-    doc = hermes_config.load(hermes_config.config_path(cfg, "coder"))
-    passthrough = (doc.get("terminal") or {}).get("env_passthrough") or []
-    assert "FIRECRAWL_API_KEY" not in passthrough
+    assert "coder" in second["wired_agents"]
 
 
 def test_up_success_commit_aborts_when_destroy_interleaves(
@@ -704,7 +740,7 @@ def test_up_success_commit_aborts_when_destroy_interleaves(
         return _ok()
 
     mocker.patch("agx_cli.compose_runner.up", side_effect=destroy_during_up)
-    wire_spy = mocker.patch("agx_cli.firecrawl_cmd._wire_agent")
+    wire_spy = mocker.patch("agx_cli.firecrawl_cmd._drop_legacy_passthrough_all")
     mocker.patch("agx_cli.mp.exec_in_vm", side_effect=_firecrawl_runner(vm_fs_mocks))
 
     with pytest.raises(RuntimeFailure, match="concurrent command tore") as excinfo:
@@ -772,21 +808,33 @@ def test_wait_api_healthy_gives_up_after_window(cfg: AgentsConfig, mocker: Any) 
 # ---------- down ----------
 
 
-def test_down_removes_agent_passthrough_wiring(
+def test_down_records_the_stop_and_up_clears_it(
     with_coder: Path, cfg: AgentsConfig, mocker: Any, vm_fs_mocks: dict[str, Any]
 ) -> None:
+    """doctor's firecrawl_running check tells a deliberate `down` from a
+    stack lost in a VM migration by this flag (the agents stay wired:
+    their container env still carries the settings)."""
     mocker.patch("agx_cli.compose_runner.up", return_value=_ok())
     mocker.patch("agx_cli.compose_runner.stop", return_value=_ok())
     mocker.patch("agx_cli.compose_runner.rm", return_value=_ok())
     mocker.patch("agx_cli.mp.exec_in_vm", side_effect=_firecrawl_runner(vm_fs_mocks))
 
     firecrawl_cmd.up(config_path=with_coder)
+    _seed_legacy_passthrough(cfg)
     firecrawl_cmd.down(config_path=with_coder)
 
-    doc = hermes_config.load(hermes_config.config_path(cfg, "coder"))
-    passthrough = (doc.get("terminal") or {}).get("env_passthrough") or []
-    assert "FIRECRAWL_API_KEY" not in passthrough
-    assert "FIRECRAWL_API_URL" not in passthrough
+    assert firecrawl_cmd.read_state(cfg)["stopped"] is True
+    assert _passthrough(cfg) == ["GITHUB_TOKEN"]
+    assert "coder" in firecrawl_cmd._list_wired_agents(cfg)
+
+    firecrawl_cmd.up(config_path=with_coder)
+    assert "stopped" not in firecrawl_cmd.read_state(cfg)
+
+
+def test_list_wired_agents_empty_without_project_key(with_coder: Path, cfg: AgentsConfig) -> None:
+    """Fragments always interpolate the firecrawl env; without a key in
+    the project .env (never up, or destroyed) nothing is wired."""
+    assert firecrawl_cmd._list_wired_agents(cfg) == []
 
 
 def test_down_keeps_compose_entries(
@@ -855,24 +903,19 @@ def test_destroy_aborts_without_yes(
 # ---------- agx create auto-wiring ----------
 
 
-def test_agents_create_auto_wires_when_firecrawl_is_up(
+def test_agent_created_after_up_is_wired_without_passthrough(
     saved_config: Path, cfg: AgentsConfig, mocker: Any, vm_fs_mocks: dict[str, Any]
 ) -> None:
-    """A Hermes agent created AFTER `firecrawl up` should pick up the
-    passthrough automatically — no second user step needed.
-    """
+    """A Hermes agent created AFTER `firecrawl up` gets the settings from
+    its fragment's env interpolation; create writes no passthrough."""
     mocker.patch("agx_cli.compose_runner.up", return_value=_ok())
     mocker.patch("agx_cli.mp.exec_in_vm", side_effect=_firecrawl_runner(vm_fs_mocks))
 
-    # Bring firecrawl up first, with no agents yet.
     firecrawl_cmd.up(config_path=saved_config)
-    # Now create a fresh Hermes agent.
     create(name="newbie", agent_type="hermes", config_path=saved_config)
 
-    doc = hermes_config.load(hermes_config.config_path(cfg, "newbie"))
-    passthrough = doc["terminal"]["env_passthrough"]
-    assert "FIRECRAWL_API_KEY" in passthrough
-    assert "FIRECRAWL_API_URL" in passthrough
+    assert "newbie" in firecrawl_cmd._list_wired_agents(cfg)
+    assert not any(k.startswith("FIRECRAWL_") for k in _passthrough(cfg, "newbie"))
 
 
 def test_agents_create_skips_wiring_when_firecrawl_is_down(
@@ -1146,27 +1189,3 @@ def test_up_reuses_pins_without_pull_narration(
     spy = mocker.spy(firecrawl_cmd.ui, "progress")
     firecrawl_cmd.up(config_path=with_coder)
     assert not any("pulling" in c.args[0] for c in spy.call_args_list)
-
-
-def test_ensure_agent_wired_narrates_when_installed(cfg: AgentsConfig, mocker: Any) -> None:
-    """The `agx create` hook silently edits the new agent's
-    config.yaml when firecrawl is up — narrate so the user learns the
-    wiring happened."""
-    mocker.patch("agx_cli.firecrawl_cmd.is_installed", return_value=True)
-    mocker.patch("agx_cli.firecrawl_cmd.read_state", return_value={})
-    wire = mocker.patch("agx_cli.firecrawl_cmd._wire_agent")
-    spy = mocker.spy(firecrawl_cmd.ui, "progress")
-
-    firecrawl_cmd.ensure_agent_wired(cfg, "coder")
-
-    wire.assert_called_once()
-    assert any("wiring" in c.args[0] and "coder" in c.args[0] for c in spy.call_args_list)
-
-
-def test_ensure_agent_wired_silent_when_not_installed(cfg: AgentsConfig, mocker: Any) -> None:
-    """No-op paths (not installed / degraded) must stay silent — a
-    "wiring firecrawl" line for work that never happens is misleading."""
-    mocker.patch("agx_cli.firecrawl_cmd.is_installed", return_value=False)
-    spy = mocker.spy(firecrawl_cmd.ui, "progress")
-    firecrawl_cmd.ensure_agent_wired(cfg, "coder")
-    spy.assert_not_called()

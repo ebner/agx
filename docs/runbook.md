@@ -122,6 +122,8 @@ container (silent no-op for OpenClaw).
 
 `remove`'s `data_dir_deleted` phase deletes `<name>/` **as root inside the VM** (on bare-metal: via `rootlesskit`, falling back to a printed + confirmed `sudo rm -rf`), because the agent's state is owned by a rootless-Docker subuid the host user can't traverse. It refuses — leaving the journal resumable — if the data share isn't mounted in the VM (`agx vm start` fixes that) or if anything is still mounted beneath the agent's directory. While a `remove` journal is pending, `agx create <same-name>` is refused: finish the removal first (`agx remove <name>`, with `--keep-data` if the data should survive). `backups`, `firecrawl` and `models` are reserved and can't be used as agent names.
 
+Both commands keep `docker-compose.override.yml` valid: compose rejects a block there for a service that no longer exists. `remove` deletes the agent's `agx mount` entries, and refuses (before changing anything) while the block holds settings you added yourself, such as a published port, because agx never deletes those; remove the block by hand, then re-run. `rename` moves your block to the new service name, and refuses while the agent has `agx mount` entries (their VM-side paths include the agent's name): remove them, rename, and add them again.
+
 `agx doctor` warns about any journal older than 24 hours. To clear a stuck journal once you've manually reconciled state, simply delete the file from `<data-dir>/.journal/`.
 
 ## Reseating an agent after a toolkit upgrade
@@ -363,9 +365,8 @@ alert on warn+ exit codes. Currently checks:
   see "The web UI").
 - `firecrawl_running` — warns when firecrawl is defined in compose and
   agents are still wired to it but the containers aren't running (the
-  state a VM rebuild/migration leaves behind). A stack that's stopped
-  *and* unwired reads as a deliberate `agx firecrawl down` and
-  stays quiet.
+  state a VM rebuild/migration leaves behind). A stack stopped with
+  `agx firecrawl down` stays quiet.
 - `inference_ollama` / `inference_llamacpp` health probes and the
   `arm64_emulation` check fire when the respective stacks are
   installed.
@@ -449,17 +450,29 @@ What `up` does:
    api itself carries no healthcheck and `up -d` wouldn't wait on one
    anyway).
 6. Only once the api is observably serving: clears the `degraded`
-   marker and adds `FIRECRAWL_API_KEY` / `FIRECRAWL_API_URL` to every
-   existing Hermes agent's `terminal.env_passthrough` so the LLM's
-   shell-based diagnostics also see the config.
+   marker, lists the wired agents, and names any agent whose container
+   predates the settings (see below).
 
 If the stack never comes up healthy, `up` exits 2 with the digests
 still pinned; re-running `agx firecrawl up` retries with the same
-pins and no agents are wired to a dead stack in the meantime.
+pins.
 
-Agents created **after** `firecrawl up`: `agx create` checks
-firecrawl state during the `service_up` phase and adds the
-passthrough entries automatically. Zero extra steps.
+How agents get the settings: every agent's compose service block
+interpolates `FIRECRAWL_API_KEY` and `FIRECRAWL_API_URL` (OpenClaw:
+`FIRECRAWL_BASE_URL`) from the project `.env`, and Hermes' web tools
+read them from the container environment. Compose fills the values in
+when a container is created, so an agent created **after**
+`firecrawl up` needs no extra step, while one created **before** it
+gets the values on its next recreate — `up` lists those agents; run
+`agx reseat <name>` for each. The settings are deliberately not in
+`terminal.env_passthrough`: Hermes refuses `FIRECRAWL_*` there (it keeps
+credentials away from the LLM's shell and code tools), so older agx
+versions' entries there did nothing and are removed by `up`, `down` and
+`destroy`.
+
+`agx firecrawl down` stops the containers but leaves the agents
+configured (a search then fails until the next `up`) and records the
+stop, so doctor's `firecrawl_running` check stays quiet.
 
 Storage: `<data-dir>/firecrawl/postgres/` is the only durable volume
 (captured by duplicity / `agx export`). Redis and RabbitMQ are
@@ -554,7 +567,8 @@ agx mount add coder --host ~/projects/x --container /workspace/x
 # Read-write (will prompt; --yes to skip the warning)
 agx mount add coder --host ~/data --container /workspace/data --rw
 
-# Sandbox-only (visible to the LLM's shell tools, NOT the runtime container)
+# Sandbox-only: written to terminal.docker_volumes, which only Hermes' docker
+# sandbox reads. That sandbox doesn't work under agx, so this reaches nothing today.
 agx mount add coder --host ~/scripts --container /workspace/scripts --target sandbox
 
 # OpenClaw — runtime only (sandbox concept is Hermes-specific)
@@ -571,7 +585,7 @@ agx mount add coder --host ~/projects/x --container /workspace/x --restart
 ### Defaults
 
 - **Read-only** unless `--rw`. The AGENTS.md threat model is explicit: a prompt-injected agent can be persuaded into destructive ops on any writable mount.
-- **`--target`** defaults per agent type: **Hermes → `both`** (runtime container + Hermes sandbox via `terminal.docker_volumes`), **OpenClaw → `runtime`** (sandbox is Hermes-only).
+- **`--target`** defaults per agent type: **Hermes → `both`** (runtime container + Hermes sandbox via `terminal.docker_volumes`; the sandbox half has no effect under agx, see the [threat model](threat-model.md#1-no-docker-socket-in-agent-containers)), **OpenClaw → `runtime`** (sandbox is Hermes-only).
 - **Per-agent isolation.** On the VM backends each agent gets its own VM-side mount target at `/home/ubuntu/host-extras/<agent>/<hash>-<basename>` — no cross-agent sharing. Two agents wanting the same host folder both run `agx mount add`. On `bare_metal` the bind source is the host folder itself.
 
 ### What lives where
@@ -609,7 +623,7 @@ agent restart required: agx restart coder
 ### Safety knobs
 
 - `--rw` prompts unless `--yes`/global `--yes`. Pick narrow read-only mounts wherever possible.
-- The `target sandbox`/`both` choice on Hermes exposes the folder to the LLM's `terminal` and `execute_code` skills. If you only want it visible to your own scripts that you exec into the runtime, use `--target runtime`.
+- Under agx, a Hermes agent's `terminal` and `execute_code` tools run in the runtime container (`terminal.backend: local`; Hermes' docker sandbox doesn't work here). So any folder you mount with `--target runtime` or `both` is visible to the LLM's tools too. There is no way to mount a folder for your own `agx exec` scripts only.
 
 ### Auto-ACL: how the user and the agent both see the folder
 
@@ -692,6 +706,8 @@ multipass NAT gateway (`multipass info <vm>` shows it; typically
   status` is the fastest way to confirm.
 
 ## Codex skill (Hermes only)
+
+**`skill-enable` currently refuses.** It installs Codex into Hermes' docker sandbox (`terminal.backend: docker`), which doesn't work under agx ([threat model](threat-model.md#1-no-docker-socket-in-agent-containers)). `skill-disable` still restores the sandbox image of an earlier enable (it leaves `terminal.backend` alone; `agx doctor` says how to switch it back to `local`). What enabling does once the sandbox works:
 
 ```bash
 agx codex skill-enable coder    # build sandbox image with Codex baked in
@@ -1316,7 +1332,8 @@ This layout is not covered by the test suite.
 | `agx vm init` errors with `bootstrap failed: docker_host=fail` | Rootless Docker setup didn't finish (often a transient network issue mid-install) | Re-run `agx vm init` — it's idempotent. |
 | `agx create` fails with `operation not supported` on container start | The host data-dir mount is a `classic` (fuse.sshfs) multipass mount; rootless Docker can't bind-mount from sshfs. Pre-v0.1.2 VMs are affected. | Stop the VM, drop the classic mount, let `agx vm start` re-create it as native: `agx vm stop && multipass umount agents:/home/ubuntu/agents && agx vm start`. |
 | `agx doctor` reports `user_docker_service=fail` | systemd-user died (lingering disabled, OOM, …) | `agx vm shell` then `loginctl enable-linger ubuntu && systemctl --user start docker.service`. |
-| `agx doctor` reports `<agent>.docker_socket=fail` | Hermes container can't reach the rootless socket | Container UID drift. Stop the agent, `cat <data-dir>/.env` to confirm `HERMES_UID/GID` match the VM's `ubuntu` user, recreate. |
-| `agx codex skill-enable` fails on `docker build` | Network from VM blocked, base image missing, or `nodejs`/`npm` apt repo blocked | Run `agx doctor`; check `agx vm shell` then `docker info`. The Dockerfile lives at `<data-dir>/.codex-sandbox-*.Dockerfile` if you want to inspect it. |
+| `agx doctor` reports `<agent>.docker_socket=warn` ("unused Docker socket mount") | The agent was created before 2026-11, when every Hermes container got the Docker socket | `agx reseat <agent>` removes it. |
+| `agx doctor` reports `<agent>.docker_socket=fail` ("terminal.backend is 'docker'") | Hermes' docker sandbox doesn't work under agx, so the agent's terminal tools fail | Set `terminal.backend: local` with `agx edit <agent> config.yaml`, then `agx restart <agent>`. |
+| `agx codex skill-enable` says it is disabled | It installs Codex into Hermes' docker sandbox, which doesn't work under agx | Expected; see the [threat model](threat-model.md#1-no-docker-socket-in-agent-containers). |
 | `agx create` refuses with "data directory already exists" | Previous run was interrupted, dir is on disk | `agx create coder --type hermes --reuse-data` if you intend to attach, or `rm -rf <data-dir>/coder` then re-create. |
 | Mount on host has files owned by root or unknown UID | host UID/GID mapping wrong | `agx vm stop && agx vm start` — the start step verifies and remounts with `-u`/`-g` derived from the current host user. |

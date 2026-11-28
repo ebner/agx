@@ -19,7 +19,7 @@ The toolkit assumes:
 
 `agx vm init --backend …` picks how much isolation sits between a
 compromised agent and the host. The inner layers (rootless Docker →
-per-agent container → nested sandbox) are identical across backends;
+per-agent container) are identical across backends;
 only the outer boundary changes:
 
 | Backend | Outer trust boundary | Notes |
@@ -41,20 +41,25 @@ box).
 | **Host process** | Anything else on the user's host (browser, email, IDE). | The host CLI itself. |
 | **VM (multipass or libvirt)** | The host. | A whole Ubuntu instance, isolated by KVM/qemu (or the platform hypervisor). Absent on `bare_metal`. |
 | **Rootless Docker** | VM root (host root on `bare_metal`). | The unprivileged user's daemon. A compromised container cannot escalate to root. |
-| **Per-agent container** | The rootless daemon. | A single agent runtime. |
-| **Nested sandbox** | The Hermes runtime. | One ephemeral container spawned per Hermes session for tool calls. |
+| **Per-agent container** | The rootless daemon. | A single agent runtime, including the commands its LLM runs. |
+
+There is no nested sandbox layer: Hermes' docker terminal backend, which would run the LLM's tools in a separate container, doesn't work under agx (see §1). The tools run inside the agent's container (`terminal.backend: local`).
 
 ## Known exposure surfaces
 
-### 1. Rootless Docker socket mounted into Hermes
+### 1. No Docker socket in agent containers
 
-For Hermes' nested-sandbox feature to work, the rootless Docker socket (`/run/user/<uid>/docker.sock`) is bind-mounted into the Hermes container and `DOCKER_HOST` is set. A compromised Hermes can spawn arbitrary containers as the `ubuntu` user.
+The rootless Docker socket is not mounted into any agent container. Whoever can use it controls the whole daemon: they can start a container that bind-mounts anything the daemon's user can reach and exec into any other container. That covers the whole data dir (every agent's `auth.json` and `.env`, the project `.env`, the toolkit Codex auth) and the sibling services. On `bare_metal` the daemon runs as your host user, so it also covers your home directory. Giving an agent the socket would undo the per-agent container boundary.
 
-**Bounded by:**
+Before 2026-11, every Hermes container got the socket at `/run/user/<uid>/docker.sock`, with `DOCKER_HOST` set, for Hermes' docker terminal backend. Only container root could use it: the gateway runs as `hermes`, and the socket at that path is accessible to root only. Remove it from an existing agent with `agx reseat <name>`. Until then, `agx doctor` warns about it (`<name>.docker_socket`).
 
-- Rootless Docker. No path to root on host.
-- On the VM backends, the VM is the outer trust boundary; container break-out ends inside the VM. On `bare_metal`, rootless Docker is the last line — see the backend table above.
-- A user who doesn't want nested sandboxing can set `terminal.backend: local` in Hermes config. The toolkit's `hermes_config` round-trip preserves that choice across upgrades.
+Hermes' docker sandbox (`terminal.backend: docker`) therefore doesn't work under agx. It wouldn't work with the socket either (verified with Hermes v0.23.4):
+
+- **Socket group.** The image's boot hook adds `hermes` to the socket's group only when the socket is at `/var/run/docker.sock` or `/run/docker.sock`.
+- **Bind paths.** Hermes passes paths inside the agent container (`/opt/data/...`) as bind sources, and the VM's daemon resolves them against the VM's filesystem.
+- **Nested mountpoints.** With the data dir on the host share (observed on the libvirt backend with virtiofs), the daemon can't create the mountpoints Hermes nests inside the `hermes`-owned sandbox home.
+
+`agx doctor` fails an agent set to `terminal.backend: docker`, and `agx codex skill-enable`, which installs Codex into that sandbox, refuses.
 
 ### 2. Host data-dir mounted into VM
 
@@ -67,7 +72,7 @@ For Hermes' nested-sandbox feature to work, the rootless Docker socket (`/run/us
 
 ### 3. Codex auth mount
 
-`<data-dir>/.codex/auth.json` is mounted, only when `agx codex skill-enable` is invoked, into the Hermes nested sandbox at `/codex:ro`. It is **not** mounted into the Hermes runtime container any more (the `/home/hermes/.codex` "import bridge" was retired 2026-09); a Hermes agent's `openai-codex` LLM-provider credential is created in-container via `hermes auth add` and lives in the agent's own `/opt/data/auth.json`, so a compromised agent holds only its own chain. The derived sandbox image bakes in `ENV CODEX_HOME=/codex`, so the Codex CLI reads auth from there regardless of which user the sandbox image runs as (root, `pn`, `node`, …) — see [codex-integration.md](codex-integration.md).
+`<data-dir>/.codex/auth.json` would be mounted, only when `agx codex skill-enable` is invoked, into the Hermes nested sandbox at `/codex:ro`; that command currently refuses, because the sandbox doesn't work under agx (§1). It is **not** mounted into the Hermes runtime container any more (the `/home/hermes/.codex` "import bridge" was retired 2026-09); a Hermes agent's `openai-codex` LLM-provider credential is created in-container via `hermes auth add` and lives in the agent's own `/opt/data/auth.json`, so a compromised agent holds only its own chain. The derived sandbox image bakes in `ENV CODEX_HOME=/codex`, so the Codex CLI reads auth from there regardless of which user the sandbox image runs as (root, `pn`, `node`, …) — see [codex-integration.md](codex-integration.md).
 
 **Mitigations:**
 
