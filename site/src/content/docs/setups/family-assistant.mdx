@@ -81,4 +81,4 @@ If you want channel-aware persona switching, you have four options:
 - **C. Profile as scratch experiment.** One `home` container in production. When you want to try a "stricter financial advisor" voice: `hermes profile create stricter-fin --clone default`, iterate interactively, decide, then either `profile use` it or delete. Profiles shine here precisely because they're disposable.
 - **D. Three containers.** Only if each meaningfully differs. The cost is three Mattermost bot users (Hermes won't let two share one), three ports, three sets of upgrade decisions. Rare for personal use.
 
-The rest of this tutorial assumes the default — one toolkit agent named `coder` — but the commands apply identically whether you have one agent or several.
+The other guides assume the default — one toolkit agent named `coder` — but the commands apply identically whether you have one agent or several.

@@ -80,7 +80,7 @@ agx exec coder hermes skills update
 agx exec coder hermes skills uninstall <skill-id>
 ```
 
-Skills are **profile-scoped** inside Hermes. With Strategy A (one container per agent) you don't have to think about this — each toolkit agent has its own skill set. With Strategy B you'd run `hermes -p <profile> skills install ...`.
+Skills are **profile-scoped** inside Hermes. With one container per agent you don't have to think about this — each toolkit agent has its own skill set. With several profiles in one container you'd run `hermes -p <profile> skills install ...`.
 
 Most skills that talk to a third-party service need an API key. Wire one in per-agent — never in the project-level `.env`. (Exception: Firecrawl can be self-hosted via `agx firecrawl up` — see [Self-hosted Firecrawl](/agx/how-to/firecrawl/). No per-agent setup needed, every agent picks it up automatically.)
 
@@ -206,7 +206,7 @@ agx exec coder hermes chat -q "summarize today's PRs"  # one-shot, no TTY
 agx exec coder -- hermes webapp --status            # where the web UI is served, once enabled
 ```
 
-The browser UI is the gateway's **Webapp** (Hermes v0.23.4+). It is off by default; turning it on means publishing a port and configuring sign-in — see [the runbook](/agx/how-to/web-ui/). `agx doctor` checks that any web UI reachable beyond loopback requires sign-in.
+The browser UI is the gateway's **Webapp** (Hermes v0.23.4+). It is off by default; turning it on means publishing a port and configuring sign-in — see [The web UI](/agx/how-to/web-ui/). `agx doctor` checks that any web UI reachable beyond loopback requires sign-in.
 
 ## Monitor, debug
 

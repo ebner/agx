@@ -25,8 +25,8 @@ brew install --cask multipass
 brew install pipx
 pipx install git+https://github.com/ebner/agx.git
 
-agx vm init --data-dir /data/agents                    # files live on the host
-agx vm init --data-dir /data/agents --data-dir-in-vm   # SQLite WAL works; files visible only via archives
+agx vm init --data-dir ~/agents                    # files live on the host
+agx vm init --data-dir ~/agents --data-dir-in-vm   # SQLite WAL works; files visible only via archives
 agx create coder --type hermes --setup
 ```
 

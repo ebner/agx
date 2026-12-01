@@ -7,7 +7,7 @@ sidebar:
 
 ## The model
 
-One toolkit-managed *agent* = one Docker container = one Hermes (or OpenClaw) installation with its own `$HERMES_HOME` bind-mounted at `<data-dir>/<name>/.data/`. The host CLI never talks to the in-VM Docker daemon directly — it goes through the configured VM backend (`multipass` by default; `libvirt` drives the VM via `virsh` + ssh/scp; `bare_metal` skips the VM entirely — see [Backends](/agx/how-to/backends/)). This tutorial assumes the multipass default.
+One toolkit-managed *agent* = one Docker container = one Hermes (or OpenClaw) installation with its own `$HERMES_HOME` bind-mounted at `<data-dir>/<name>/.data/`. The host CLI never talks to the in-VM Docker daemon directly — it goes through the configured VM backend (`multipass` by default; `libvirt` drives the VM via `virsh` + ssh/scp; `bare_metal` skips the VM entirely — see [Backends](/agx/how-to/backends/)).
 
 ```
 host                       Multipass VM                     container

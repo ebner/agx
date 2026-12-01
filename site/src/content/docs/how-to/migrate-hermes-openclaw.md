@@ -8,7 +8,7 @@ sidebar:
 The two agent runtimes are intentionally different (different LLM-glue
 architectures, different skill/plugin systems, different session
 schemas), so there is **no seamless one-button migration**. Most of an
-agent's state isn't actually portable. This document is the runbook for
+agent's state isn't actually portable. This page is the procedure for
 the realistic path: **side-by-side cutover with archival**.
 
 :::note
@@ -34,7 +34,7 @@ Hermes, OpenClaw → newer OpenClaw), use `agx upgrade <name>
 | Kanban data | **No** | Hermes-specific feature |
 | Sessions, plans, sandboxes, workspace | Archival only | Tarball via `agx export <name>`; not re-importable |
 
-## The runbook (Hermes → OpenClaw)
+## The steps (Hermes → OpenClaw)
 
 The same steps run in reverse for OpenClaw → Hermes — substitute the
 respective CLI invocations.
