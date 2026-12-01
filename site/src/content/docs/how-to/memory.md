@@ -9,15 +9,15 @@ Hermes agents start with built-in memory. The toolkit ships three managed altern
 
 | Plugin       | What it needs                                            |
 |--------------|----------------------------------------------------------|
-| `holographic`| Nothing — works with Codex auth alone, fully local       |
-| `mem0`       | Ollama (preferred) or `OPENAI_API_KEY`                   |
-| `openviking` | Ollama (sibling docker service from Volcengine)          |
+| `holographic`| Nothing — works with Codex auth alone, fully local; installed from the Hermes plugin catalog on v0.22.0+ |
+| `mem0`       | Ollama (preferred) or `OPENAI_API_KEY`; Hermes < v0.22.0 only |
+| `openviking` | Ollama (sibling docker service from Volcengine); Hermes < v0.22.0 only |
 
 ```bash
 agx memory list                            # plugins + tier + summary
 agx memory enable holographic coder        # zero-dep, in-process
 agx ollama configure --url http://192.168.1.50:11434  # point at an existing Ollama (not localhost)
-agx memory enable openviking coder         # sibling service
+agx memory enable openviking coder         # sibling service (Hermes < v0.22.0 only)
 agx memory status coder
 ```
 
