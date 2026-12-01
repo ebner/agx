@@ -237,6 +237,76 @@ def test_probe_ok_when_curl_succeeds(saved_config: Path, mocker: Any) -> None:
     assert any(p["status"] == "ok" for p in probes)
 
 
+def _tags(*names: str) -> str:
+    import json
+
+    return json.dumps({"models": [{"name": n, "model": n} for n in names]})
+
+
+@pytest.mark.parametrize(
+    ("listed", "status"),
+    [
+        (("nomic-embed-text:latest", "qwen2.5:7b-instruct"), "ok"),  # untagged → :latest
+        (("nomic-embed-text:latest",), "warn"),
+        (("gemma4:26b",), "warn"),
+    ],
+)
+def test_probe_reports_configured_models_missing_from_server(
+    saved_config: Path, mocker: Any, listed: tuple[str, ...], status: str
+) -> None:
+    cfg = cfg_mod.load(saved_config)
+    cfg.ollama = OllamaConfig(
+        url="http://10.20.30.1:11434",
+        embed_model="nomic-embed-text",
+        llm_model="qwen2.5:7b-instruct",
+    )
+    mocker.patch("agx_cli.mp.exec_in_vm", return_value=_ok(_tags(*listed)))
+    mocker.patch("agx_cli.compose.read_compose_doc", return_value={"services": {}})
+
+    probes = ollama_cmd._probe_reachability(cfg, agent_filter=None)
+    (models,) = [p for p in probes if p["from"] == "models"]
+    assert models["status"] == status
+    assert all("_tags" not in p for p in probes)
+    if status == "warn":
+        assert "not on the server" in models["detail"]
+
+
+def test_probe_models_skipped_on_unparseable_body(saved_config: Path, mocker: Any) -> None:
+    cfg = cfg_mod.load(saved_config)
+    cfg.ollama = OllamaConfig(url="http://10.20.30.1:11434")
+    mocker.patch("agx_cli.mp.exec_in_vm", return_value=_ok("<html>not ollama</html>"))
+    mocker.patch("agx_cli.compose.read_compose_doc", return_value={"services": {}})
+
+    probes = ollama_cmd._probe_reachability(cfg, agent_filter=None)
+    (models,) = [p for p in probes if p["from"] == "models"]
+    assert models["status"] == "skipped"
+
+
+@pytest.mark.parametrize("body", ['{"models": null}', '{"models": {"a": 1}}', "[]"])
+def test_probe_models_skipped_on_wrong_shape(saved_config: Path, mocker: Any, body: str) -> None:
+    """Best-effort: a wrong-shaped body must not crash `configure` after
+    the config was already saved."""
+    cfg = cfg_mod.load(saved_config)
+    cfg.ollama = OllamaConfig(url="http://10.20.30.1:11434")
+    mocker.patch("agx_cli.mp.exec_in_vm", return_value=_ok(body))
+    mocker.patch("agx_cli.compose.read_compose_doc", return_value={"services": {}})
+    (models,) = [
+        p for p in ollama_cmd._probe_reachability(cfg, agent_filter=None) if p["from"] == "models"
+    ]
+    assert models["status"] == "skipped"
+
+
+def test_probe_models_sanitizes_server_supplied_names(saved_config: Path, mocker: Any) -> None:
+    cfg = cfg_mod.load(saved_config)
+    cfg.ollama = OllamaConfig(url="http://10.20.30.1:11434", embed_model="e", llm_model="l")
+    mocker.patch("agx_cli.mp.exec_in_vm", return_value=_ok(_tags("evil\x1b]52;c;eA==\x07")))
+    mocker.patch("agx_cli.compose.read_compose_doc", return_value={"services": {}})
+    (models,) = [
+        p for p in ollama_cmd._probe_reachability(cfg, agent_filter=None) if p["from"] == "models"
+    ]
+    assert "\x1b" not in models["detail"] and "evil" in models["detail"]
+
+
 def test_probe_fail_on_curl_error(saved_config: Path, mocker: Any) -> None:
     cfg = cfg_mod.load(saved_config)
     cfg.ollama = OllamaConfig(url="http://10.20.30.1:11434")

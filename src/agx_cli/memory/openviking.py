@@ -27,7 +27,7 @@ from agx_cli.agents_cmd import service_name as _service_name_for
 from agx_cli.compose import OPENVIKING_IMAGE_BASE
 from agx_cli.config import AgentsConfig
 from agx_cli.errors import UserError
-from agx_cli.memory import clear_state, read_state, write_state
+from agx_cli.memory import catalog, clear_state, read_state, write_state
 
 NAME = "openviking"
 TIER = "sibling-service"
@@ -58,6 +58,9 @@ def enable(
             "embeddings + LLM. Run `agx ollama configure --url <url>` "
             "first, then re-run this command."
         )
+    # Hermes >= v0.22.0 ships openviking only as a catalog plugin, which
+    # reads memory.openviking / OPENVIKING_* instead — see catalog.py.
+    catalog.require_bundled(cfg, agent_name, NAME)
 
     sidecar_svc = f"openviking-{agent_name}"
     sidecar_url = f"http://{sidecar_svc}:1933"
@@ -166,11 +169,19 @@ def disable(cfg: AgentsConfig, agent_name: str, profile: str | None = None) -> N
 def status(cfg: AgentsConfig, agent_name: str, profile: str | None = None) -> dict[str, Any]:
     _refuse_profile(profile)
     state = read_state(cfg, agent_name) or {}
+    plugin = catalog.plugin_state(cfg, agent_name, NAME)
+    detail = f"sidecar={state.get('sidecar_service', '?')} endpoint={state.get('endpoint', '?')}"
+    if plugin == "missing":
+        detail += (
+            "; plugin not in this image (Hermes v0.22.0+) — the agent runs on built-in "
+            "memory only; see `agx memory enable openviking`"
+        )
     return {
         "sidecar_service": state.get("sidecar_service", f"openviking-{agent_name}"),
         "endpoint": state.get("endpoint", "?"),
         "image": f"{OPENVIKING_IMAGE_BASE}:{state.get('image_tag', DEFAULT_IMAGE_TAG)}",
-        "detail": f"sidecar={state.get('sidecar_service', '?')} endpoint={state.get('endpoint', '?')}",
+        "plugin_install": plugin,
+        "detail": detail,
     }
 
 

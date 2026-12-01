@@ -31,7 +31,7 @@ from agx_cli import compose_runner, hermes_config, sidecar
 from agx_cli.agents_cmd import service_name as _service_name_for
 from agx_cli.config import AgentsConfig
 from agx_cli.errors import UserError
-from agx_cli.memory import clear_state, read_state, write_state
+from agx_cli.memory import catalog, clear_state, read_state, write_state
 
 NAME = "mem0"
 TIER = "in-process"
@@ -68,6 +68,9 @@ def enable(
         cfg, embedder=embedder, llm=llm
     )
 
+    # Hermes >= v0.22.0 ships mem0 only as a catalog plugin, which reads
+    # mem0.json / MEM0_* instead of this config — see catalog.py.
+    catalog.require_bundled(cfg, agent_name, NAME, profile)
     doc = hermes_config.read_doc(cfg, agent_name, profile)
 
     memory = doc.setdefault("memory", {})
@@ -143,13 +146,19 @@ def disable(cfg: AgentsConfig, agent_name: str, profile: str | None = None) -> N
 
 def status(cfg: AgentsConfig, agent_name: str, profile: str | None = None) -> dict[str, Any]:
     state = read_state(cfg, agent_name, profile) or {}
+    plugin = catalog.plugin_state(cfg, agent_name, NAME, profile)
+    detail = f"embedder={state.get('embedder_provider', '?')} llm={state.get('llm_provider', '?')}"
+    if plugin == "missing":
+        detail += (
+            "; plugin not in this image (Hermes v0.22.0+) — the agent runs on built-in "
+            "memory only; see `agx memory enable mem0`"
+        )
     return {
         "vector_path": state.get("vector_path", DEFAULT_VECTOR_PATH),
         "embedder_provider": state.get("embedder_provider", "?"),
         "llm_provider": state.get("llm_provider", "?"),
-        "detail": (
-            f"embedder={state.get('embedder_provider', '?')} llm={state.get('llm_provider', '?')}"
-        ),
+        "plugin_install": plugin,
+        "detail": detail,
     }
 
 

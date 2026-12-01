@@ -673,11 +673,36 @@ on what credentials / infrastructure you already have:
 ```bash
 agx memory list                          # show what's available
 agx memory enable holographic coder     # zero-dep, works with Codex alone
-agx memory enable mem0 coder            # in-process, needs Ollama or OPENAI_API_KEY
-agx memory enable openviking coder      # sibling docker service, needs Ollama
+agx memory enable mem0 coder            # in-process, needs Ollama or OPENAI_API_KEY (Hermes < v0.22.0 only)
+agx memory enable openviking coder      # sibling docker service, needs Ollama (Hermes < v0.22.0 only)
 agx memory disable coder                # back to built-in
 agx memory status coder                 # what's wired
 ```
+
+**Built-in memory is always on.** A backend adds recall on top of
+`MEMORY.md` / `USER.md`, it doesn't replace them, and only one backend
+can be active. The built-in files have hard character caps
+(`memory.memory_char_limit`, default 2200; `memory.user_char_limit`,
+default 1375). Once they're full, new facts need an existing entry
+shortened or removed, and Hermes' background review may not do that
+unattended: it stages the change under `/opt/data/pending/memory/` for
+you to review in chat with `/memory pending`, then
+`/memory approve <id>` or `/memory reject <id>`. A queue nobody reviews
+means the agent has stopped learning. Raising the caps costs prompt
+tokens on every turn (roughly one token per 2.75 characters).
+
+**Since Hermes v0.22.0 the backends are catalog plugins**, not part of
+the image. For `holographic`, `enable` installs the plugin
+(`hermes plugins install holographic --yes-deps --enable`, as the
+runtime user, into the agent's data dir so it survives recreates) and
+asks first: catalog providers are community code that runs inside the
+agent, with access to everything the agent can read. `--yes` skips the
+prompt. `mem0` and `openviking` refuse on these images: their catalog
+plugins read their own settings rather than the config agx writes, so
+set them up in the agent with
+`agx exec <name> -- hermes memory setup <mem0|openviking>`. `agx memory
+status` flags a provider that is selected but not installed (the agent
+then runs on built-in memory alone).
 
 Backends that need an embeddings + LLM provider read it from the
 toolkit's `[ollama]` config. The toolkit does NOT run Ollama for you —
@@ -686,7 +711,7 @@ point it at an existing one:
 ```bash
 agx ollama configure --url http://10.20.30.1:11434
 agx ollama configure --url https://hosted.example/v1 --api-key sk_…
-agx ollama status                        # probe reachability from VM + containers
+agx ollama status                        # reachability from VM + containers, configured models present
 agx ollama clear
 ```
 
@@ -701,9 +726,10 @@ multipass NAT gateway (`multipass info <vm>` shows it; typically
   (matches the Hermes kanban/sessions trap). Switch to
   `agx vm init --data-dir-in-vm` if you're seeing `database is
   locked` errors.
-- `holographic` requires NumPy inside the Hermes container — without
-  it, the plugin silently degrades to FTS5-only (upstream issue
-  #17350). The status command probes this.
+- `holographic` needs NumPy — without it, the plugin silently degrades
+  to FTS5-only (upstream issue #17350). The catalog plugin installs its
+  own; for the plugin bundled with images before v0.22.0 the status
+  command probes the image.
 - `mem0` and `openviking` need a reachable Ollama URL — `agx ollama
   status` is the fastest way to confirm.
 

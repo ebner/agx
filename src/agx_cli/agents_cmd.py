@@ -697,6 +697,10 @@ def remove(
             elif phase == "data_dir_deleted":
                 if delete_data:
                     _delete_data_dir(cfg, name, yes=yes)
+                    # The memory record describes stores inside the data
+                    # dir; left behind, a later agent of the same name
+                    # would be reported as having that backend.
+                    _move_memory_state(cfg, name, None)
                 journal.advance(phase)
 
         journal.complete()
@@ -814,6 +818,10 @@ def rename(
                     )
                 else:
                     old_dir.rename(new_dir)
+                # The memory record follows the data dir (it names stores
+                # inside it); without this, `memory status/disable` under
+                # the new name report nothing enabled. Idempotent.
+                _move_memory_state(cfg, old_name, new_name)
                 journal.advance(phase)
             elif phase == "compose_updated":
                 # Override block first: the main write below validates
@@ -843,6 +851,22 @@ def rename(
         {"old": old_name, "new": new_name, "type": agent_type, "status": "renamed"},
         human=f"renamed {old_name!r} -> {new_name!r}",
     )
+
+
+def _move_memory_state(cfg: AgentsConfig, name: str, new_name: str | None) -> None:
+    """Rename (``new_name``) or delete (``None``) the agent's records in
+    ``<data-dir>/.memory-state/``: ``<name>.json`` plus one
+    ``<name>@<profile>.json`` per profile. Toolkit metadata, host-owned."""
+    state_dir = cfg.paths.host_data_dir / ".memory-state"
+    if not state_dir.is_dir():
+        return
+    for path in [state_dir / f"{name}.json", *state_dir.glob(f"{name}@*.json")]:
+        if not path.is_file():
+            continue
+        if new_name is None:
+            path.unlink()
+        else:
+            path.replace(state_dir / f"{new_name}{path.name[len(name) :]}")
 
 
 def _refuse_if_user_override(cfg: AgentsConfig, name: str, svc: str, op: str) -> None:

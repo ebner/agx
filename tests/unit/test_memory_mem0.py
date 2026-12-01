@@ -29,6 +29,18 @@ from agx_cli.memory import mem0
 from agx_cli.mp import MpResult
 
 
+@pytest.fixture(autouse=True)
+def _catalog_plugin_present(mocker: Any) -> dict[str, Any]:
+    """``enable`` installs (holographic) or requires (mem0/openviking) the
+    provider plugin and ``status`` probes it — all exec into the container.
+    Stub them; the real functions are covered in test_memory_catalog.py."""
+    return {
+        "ensure": mocker.patch("agx_cli.memory.catalog.ensure_installed", return_value="installed"),
+        "state": mocker.patch("agx_cli.memory.catalog.plugin_state", return_value="installed"),
+        "bundled": mocker.patch("agx_cli.memory.catalog.require_bundled", return_value=None),
+    }
+
+
 def _ok(stdout: str = "") -> MpResult:
     return MpResult(stdout=stdout, stderr="", returncode=0)
 

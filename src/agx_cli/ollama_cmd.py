@@ -26,6 +26,7 @@ becoming "memory backend silently broken" later.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -203,7 +204,11 @@ def _probe_reachability(cfg: AgentsConfig, *, agent_filter: str | None) -> list[
     if not cfg.ollama.is_configured():
         return probes
 
-    probes.append(_probe_from_vm(cfg))
+    vm_probe = _probe_from_vm(cfg)
+    tags_json = vm_probe.pop("_tags", "")
+    probes.append(vm_probe)
+    if vm_probe["status"] == "ok":
+        probes.append(_probe_models(cfg, tags_json))
 
     if cfg.vm_runtime.is_populated():
         for entry in _hermes_services(cfg, agent_filter):
@@ -226,12 +231,56 @@ def _probe_from_vm(cfg: AgentsConfig) -> dict[str, str]:
         check=False,
     )
     if result.returncode == 0:
-        return {"from": "vm", "status": "ok", "detail": "/api/tags reachable"}
+        return {
+            "from": "vm",
+            "status": "ok",
+            "detail": "/api/tags reachable",
+            "_tags": result.stdout,
+        }
     return {
         "from": "vm",
         "status": "fail",
         "detail": (result.stderr or "").strip() or f"curl rc={result.returncode}",
     }
+
+
+def _model_listed(name: str, listed: set[str]) -> bool:
+    """Ollama lists models with their tag; an untagged name means ``:latest``."""
+    return name in listed or (":" not in name and f"{name}:latest" in listed)
+
+
+def _probe_models(cfg: AgentsConfig, tags_json: str) -> dict[str, str]:
+    """Do the configured ``embed_model`` / ``llm_model`` exist on the server?
+
+    A model removed from the server (or never pulled) leaves the config
+    looking healthy while every mem0/openviking call fails. Reads the
+    ``/api/tags`` body the VM probe already fetched.
+    """
+    try:
+        models = json.loads(tags_json).get("models")
+    except (ValueError, AttributeError):
+        models = None
+    if not isinstance(models, list):
+        return {"from": "models", "status": "skipped", "detail": "/api/tags body not parseable"}
+    listed = {
+        # Server-supplied strings end up in the human output.
+        ui.sanitize_terminal(str(m.get("name") or m.get("model")), keep_sgr=False)
+        for m in models
+        if isinstance(m, dict)
+    }
+    wanted = {"embed_model": cfg.ollama.embed_model, "llm_model": cfg.ollama.llm_model}
+    missing = [f"{k}={v}" for k, v in wanted.items() if v and not _model_listed(v, listed)]
+    if missing:
+        return {
+            "from": "models",
+            "status": "warn",
+            "detail": (
+                f"not on the server: {', '.join(missing)} — pull them there or re-run "
+                "`agx ollama configure --url <url> --embed-model <m> --llm-model <m>`"
+                f" (available: {', '.join(sorted(listed)) or 'none'})"
+            ),
+        }
+    return {"from": "models", "status": "ok", "detail": "configured models present"}
 
 
 def _probe_from_container(cfg: AgentsConfig, hermes_svc: str) -> dict[str, str]:

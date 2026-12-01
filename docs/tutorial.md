@@ -201,13 +201,22 @@ agx memory list
 | `openviking` | sibling-service  | Ollama (or any OpenAI-compatible endpoint)                   |
 
 `holographic` is the easiest starting point: no extra services, no extra
-credentials, no network calls.
+credentials, no network calls. On Hermes v0.22.0 and later it comes from
+the Hermes plugin catalog, so `enable` asks before installing it into
+the agent.
 
 ```bash
 agx memory enable holographic coder
 ```
 
-`mem0` and `openviking` need an embeddings + LLM provider. The toolkit
+The built-in files stay on underneath any backend, and they have size
+caps. Check the runbook's "Memory backends" section before an agent's
+memory fills up.
+
+`mem0` and `openviking` can only be wired by agx on Hermes images before
+v0.22.0; on newer images set them up inside the agent with
+`agx exec coder -- hermes memory setup mem0` (their catalog plugins read
+their own settings). On older images they need an embeddings + LLM provider. The toolkit
 talks to whichever **existing** Ollama instance (or OpenAI-compatible
 service) you already run — it does not start one for you:
 

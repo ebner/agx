@@ -24,7 +24,7 @@ from typing import Any
 from agx_cli import compose_runner, hermes_config, mp
 from agx_cli.agents_cmd import service_name as _service_name_for
 from agx_cli.config import AgentsConfig
-from agx_cli.memory import clear_state, read_state, write_state
+from agx_cli.memory import catalog, clear_state, read_state, write_state
 from agx_cli.ops import _compose_exec_in_vm_argv
 
 NAME = "holographic"
@@ -50,7 +50,11 @@ def enable(
     then a real ``restart``, because ``up`` alone is a NO-OP for an
     already-running container when only config.yaml changed — the
     gateway would silently keep the old provider.
+
+    Installs the catalog plugin first (Hermes >= v0.22.0 no longer ships
+    it) — before the config read, because the install edits config.yaml.
     """
+    catalog.ensure_installed(cfg, agent_name, NAME, profile)
     doc = hermes_config.read_doc(cfg, agent_name, profile)
 
     # Each profile is its own HERMES_HOME — the memory store MUST live
@@ -137,13 +141,24 @@ def disable(cfg: AgentsConfig, agent_name: str, profile: str | None = None) -> N
 
 def status(cfg: AgentsConfig, agent_name: str, profile: str | None = None) -> dict[str, Any]:
     state = read_state(cfg, agent_name, profile)
+    plugin = catalog.plugin_state(cfg, agent_name, NAME, profile)
     out: dict[str, Any] = {
         "db_path": (state or {}).get("db_path", DEFAULT_DB_PATH),
         "hrr_dim": (state or {}).get("hrr_dim", DEFAULT_HRR_DIM),
-        "numpy_ok": _probe_numpy(cfg, agent_name),
+        "plugin_install": plugin,
+        # A catalog install brings NumPy in its own environment under
+        # $HERMES_HOME/installs/ (a declared dependency), where the image's
+        # python can't import it — only the bundled plugin (images before
+        # v0.22.0) depends on the image shipping NumPy.
+        "numpy_ok": plugin == "installed" or _probe_numpy(cfg, agent_name),
         "sqlite_on_9p": _sqlite_on_9p_risk(cfg),
     }
     risks = []
+    if plugin == "missing":
+        risks.append(
+            "plugin not installed — the agent runs on built-in memory only; "
+            "re-run `agx memory enable holographic`"
+        )
     if not out["numpy_ok"]:
         risks.append("numpy missing in container (FTS5-only fallback, see hermes-agent #17350)")
     if out["sqlite_on_9p"]:

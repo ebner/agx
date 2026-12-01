@@ -492,6 +492,34 @@ def test_remove_preserves_data_when_delete_data_false(
     assert (cfg.paths.host_data_dir / "coder").exists()
 
 
+def _seed_memory_state(cfg: AgentsConfig, *names: str) -> Path:
+    d = cfg.paths.host_data_dir / ".memory-state"
+    d.mkdir(exist_ok=True)
+    for n in names:
+        (d / f"{n}.json").write_text('{"plugin": "holographic"}', encoding="utf-8")
+    return d
+
+
+def test_remove_clears_the_agents_memory_state_records(
+    cfg: AgentsConfig, saved_config: Path, stub_runners
+) -> None:
+    """Left behind, a later agent of the same name was reported as having
+    the old backend enabled. Other agents' records stay."""
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    d = _seed_memory_state(cfg, "coder", "coder@work", "coder2")
+    remove("coder", yes=True, config_path=saved_config)
+    assert sorted(p.name for p in d.iterdir()) == ["coder2.json"]
+
+
+def test_remove_keeping_data_keeps_memory_state(
+    cfg: AgentsConfig, saved_config: Path, stub_runners
+) -> None:
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    d = _seed_memory_state(cfg, "coder")
+    remove("coder", yes=True, delete_data=False, config_path=saved_config)
+    assert (d / "coder.json").exists()
+
+
 def test_remove_unknown_agent_raises(saved_config: Path, stub_runners) -> None:
     with pytest.raises(UserError, match="not found"):
         remove("ghost", yes=True, config_path=saved_config)
@@ -779,6 +807,15 @@ def test_rename_updates_compose_and_dir(
     # Dir renamed
     assert (cfg.paths.host_data_dir / "writer").is_dir()
     assert not (cfg.paths.host_data_dir / "coder").exists()
+
+
+def test_rename_moves_memory_state_records(
+    cfg: AgentsConfig, saved_config: Path, stub_runners
+) -> None:
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    d = _seed_memory_state(cfg, "coder", "coder@work", "coder2")
+    rename("coder", "writer", yes=True, config_path=saved_config)
+    assert sorted(p.name for p in d.iterdir()) == ["coder2.json", "writer.json", "writer@work.json"]
 
 
 def test_rename_rewrites_openclaw_env_file_and_volumes(

@@ -23,6 +23,18 @@ from agx_cli.memory import holographic, mem0, openviking
 from agx_cli.mp import MpResult
 
 
+@pytest.fixture(autouse=True)
+def _catalog_plugin_present(mocker: Any) -> dict[str, Any]:
+    """``enable`` installs (holographic) or requires (mem0/openviking) the
+    provider plugin and ``status`` probes it — all exec into the container.
+    Stub them; the real functions are covered in test_memory_catalog.py."""
+    return {
+        "ensure": mocker.patch("agx_cli.memory.catalog.ensure_installed", return_value="installed"),
+        "state": mocker.patch("agx_cli.memory.catalog.plugin_state", return_value="installed"),
+        "bundled": mocker.patch("agx_cli.memory.catalog.require_bundled", return_value=None),
+    }
+
+
 def _ok(stdout: str = "") -> MpResult:
     return MpResult(stdout=stdout, stderr="", returncode=0)
 
@@ -361,6 +373,30 @@ def test_status_after_enable(with_coder: Path, cfg: AgentsConfig, mocker: Any) -
     rows = memory.status("coder", config_path=with_coder)
     assert rows[0]["plugin"] == "holographic"
     assert rows[0]["managed_by_toolkit"] is True
+    assert rows[0]["plugin_install"] == "installed"
+    assert "not installed" not in rows[0]["detail"]
+
+
+@pytest.mark.parametrize("plugin", ["holographic", "mem0"])
+def test_status_flags_a_provider_whose_plugin_is_missing(
+    with_coder: Path,
+    cfg: AgentsConfig,
+    mocker: Any,
+    _catalog_plugin_present: dict[str, Any],
+    plugin: str,
+) -> None:
+    """Hermes >= v0.22.0: a selected-but-uninstalled provider means the
+    agent silently runs on built-in memory alone."""
+    mocker.patch("agx_cli.compose_runner.up", return_value=_ok())
+    cfg.ollama = OllamaConfig(url="http://192.168.1.50:11434")
+    cfg_mod.save(cfg, with_coder)
+    memory.enable(plugin, "coder", config_path=with_coder)
+    _catalog_plugin_present["state"].return_value = "missing"
+    mocker.patch("agx_cli.memory.holographic._probe_numpy", return_value=True)
+
+    (row,) = memory.status("coder", config_path=with_coder)
+    assert row["plugin_install"] == "missing"
+    assert "plugin not" in row["detail"] and "built-in" in row["detail"]
 
 
 def test_disable_refuses_when_nothing_enabled(with_coder: Path) -> None:

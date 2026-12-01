@@ -214,6 +214,7 @@ def test_model_use_profile_writes_profile_config(
 def test_memory_holographic_profile_targets_profile_home(
     with_coder: Path, cfg: AgentsConfig, mocker: Any
 ) -> None:
+    ensure = mocker.patch("agx_cli.memory.catalog.ensure_installed", return_value="installed")
     from agx_cli import memory as memory_mod
 
     mocker.patch("agx_cli.compose_runner.up", return_value=_ok())
@@ -222,6 +223,8 @@ def test_memory_holographic_profile_targets_profile_home(
     _seed_profile(cfg, "work")
 
     memory_mod.enable("holographic", "coder", profile="work", config_path=with_coder)
+    # The catalog plugin is installed into the PROFILE's HERMES_HOME.
+    assert ensure.call_args.args[1:] == ("coder", "holographic", "work")
 
     prof = hermes_config.load(hermes_config.config_path(cfg, "coder", "work"))
     assert prof["memory"]["provider"] == "holographic"
@@ -404,6 +407,7 @@ def test_holographic_profile_overrides_cloned_default_db_path(
     """P1 regression: a profile created with `--clone default` inherits
     the DEFAULT profile's db_path; setdefault kept it, silently sharing
     one memory DB across profiles."""
+    mocker.patch("agx_cli.memory.catalog.ensure_installed", return_value="installed")
     from agx_cli import memory as memory_mod
 
     mocker.patch("agx_cli.compose_runner.up", return_value=_ok())
