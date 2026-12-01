@@ -62,7 +62,7 @@ Two Linux users on the same host can each run one deployment, because everything
 
 - **Loopback ports.** Bare-metal agents publish dashboard/API ports on the host's `127.0.0.1`; the port allocator only knows its own compose file. Keep tunnels/forwards from the VM deployment off those ports.
 - **Disk and RAM.** The VM's disk image, the bare-metal Docker image cache, and both sets of containers share the host. `agx doctor` in each deployment only sees its own share.
-- **multipass VM name.** Only relevant if both users run a VM backend: `vm.name` (default `agx`) must differ.
+- **multipass VM name.** Only relevant if both users run a VM backend: `vm.name` (default `agents`) must differ.
 
 This layout is not covered by the test suite.
 

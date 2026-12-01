@@ -26,7 +26,7 @@ Your instinct will be "one agent per topic" — *finance*, *family*, *health*, e
 For most home/family deployments, the right starting point is **one toolkit agent**:
 
 ```bash
-agx create home --type hermes --setup
+agx create personal --type hermes --setup
 ```
 
 One Mattermost bot. One `SOUL.md`. One neutral voice that replies in family chat. Cheaper to run, easier to back up, and easier to reason about than anything more.
@@ -47,7 +47,7 @@ If none of those apply, you probably don't need a second container.
 
 ## Earn a Hermes-internal profile when…
 
-…you want a *cheap, state-isolated* second `$HERMES_HOME` inside one container, used **interactively** (not gateway-exposed — see [Working with profiles](/agx/concepts/agents-profiles-skills/#working-with-hermes-profiles-inside-one-container)). Real use cases:
+…you want a *cheap, state-isolated* second `$HERMES_HOME` inside one container, used **interactively**, or with its own gateway for a same-trust persona (see [Working with profiles](/agx/concepts/agents-profiles-skills/#working-with-hermes-profiles-inside-one-container)). Real use cases:
 
 1. **Scratch persona.** `hermes profile create scratch --clone default` → experiment → `hermes profile delete scratch`. Faster than `agx create`/`agx remove`.
 2. **Contain an experiment's state.** Clone to `experiment`, test a new `SOUL.md`, a rewritten config, or an unfamiliar skill without polluting your main profile's config, sessions, or memories — then promote (`hermes profile use experiment`) or discard. This contains *state*, not *privileges*: the experiment still runs with the same filesystem access as the default profile.
@@ -76,9 +76,9 @@ If you want channel-aware persona switching, you have four options:
 
 ## Worked examples for the finance/family/health scenario
 
-- **A. Cheap default.** One `home` container, one Mattermost bot, skills added on demand. Start here unless you have a reason not to.
-- **B. Privacy split.** Two containers: `home` (finance + family on the family Mattermost) and `health` (separate container, possibly a different LLM, possibly not even on Mattermost — answers via the local dashboard or a private bot). Earned by criteria 1 and 5.
-- **C. Profile as scratch experiment.** One `home` container in production. When you want to try a "stricter financial advisor" voice: `hermes profile create stricter-fin --clone default`, iterate interactively, decide, then either `profile use` it or delete. Profiles shine here precisely because they're disposable.
+- **A. Cheap default.** One `personal` container, one Mattermost bot, skills added on demand. Start here unless you have a reason not to.
+- **B. Privacy split.** Two containers: `personal` (finance + family on the family Mattermost) and `coder2` for health (separate container, possibly a different LLM, possibly not even on Mattermost — answers via the local dashboard or a private bot). Earned by criteria 1 and 5.
+- **C. Profile as scratch experiment.** One `personal` container in production. When you want to try a "stricter financial advisor" voice: `hermes profile create stricter-fin --clone default`, iterate interactively, decide, then either `profile use` it or delete. Profiles shine here precisely because they're disposable.
 - **D. Three containers.** Only if each meaningfully differs. The cost is three Mattermost bot users (Hermes won't let two share one), three ports, three sets of upgrade decisions. Rare for personal use.
 
 The other guides assume the default — one toolkit agent named `coder` — but the commands apply identically whether you have one agent or several.

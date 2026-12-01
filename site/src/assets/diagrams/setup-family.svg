@@ -31,7 +31,7 @@
   <rect class="agx-zone" x="16" y="16" width="420" height="348" rx="12"/>
   <text class="agx-label" x="36" y="44">START HERE: ONE CONTAINER</text>
   <rect class="agx-agent" x="36" y="64" width="380" height="280" rx="10"/>
-  <text class="agx-n" x="52" y="90">hermes-home</text>
+  <text class="agx-n" x="52" y="90">hermes-personal</text>
   <text class="agx-s" x="52" y="110">one bot in the family chat, one SOUL.md</text>
   <rect class="agx-box" x="52" y="128" width="348" height="62" rx="8"/>
   <text class="agx-n" x="68" y="154">default profile</text>
@@ -42,18 +42,18 @@
   <text class="agx-s" x="68" y="270">own state</text>
   <rect class="agx-opt" x="234" y="204" width="166" height="82" rx="8"/>
   <text class="agx-n" x="250" y="230">profile</text>
-  <text class="agx-s" x="250" y="251">own gateway needs</text>
-  <text class="agx-s" x="250" y="270">its own bot token</text>
+  <text class="agx-s" x="250" y="251">can run its own</text>
+  <text class="agx-s" x="250" y="270">messaging gateway</text>
   <text class="agx-s" x="52" y="314">profiles isolate state, not privileges</text>
   <rect class="agx-zone" x="464" y="16" width="420" height="348" rx="12"/>
   <text class="agx-label" x="484" y="44">SPLIT WHEN TRUST DIFFERS</text>
   <rect class="agx-agent" x="484" y="64" width="380" height="104" rx="8"/>
-  <text class="agx-n" x="500" y="90">hermes-home</text>
+  <text class="agx-n" x="500" y="90">hermes-personal</text>
   <text class="agx-s" x="500" y="111">finance and family</text>
   <text class="agx-s" x="500" y="130">on the family chat</text>
   <rect class="agx-agent" x="484" y="186" width="380" height="104" rx="8"/>
-  <text class="agx-n" x="500" y="212">hermes-health</text>
-  <text class="agx-s" x="500" y="233">own container, own bot,</text>
+  <text class="agx-n" x="500" y="212">hermes-coder2</text>
+  <text class="agx-s" x="500" y="233">health topic: own container, own bot,</text>
   <text class="agx-s" x="500" y="252">possibly a local LLM</text>
   <text class="agx-s" x="484" y="314">separate data, upgrades, resource caps</text>
 </svg>

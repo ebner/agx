@@ -17,11 +17,13 @@ agx create coder --type hermes --setup
 
 ## Customize the personality
 
-Edit `SOUL.md` directly. The file is on your host filesystem:
+The agent's files are owned by a rootless-Docker subuid, so you can't open them from the host directly. Edit `SOUL.md` through the container with `agx edit`:
 
 ```bash
-$EDITOR <data-dir>/coder/.data/SOUL.md
+agx edit coder SOUL.md
 ```
+
+To browse the agent's files from the host, `agx access mount coder` mounts a view of them (read-only by default); see [Agent files and host folders](/agx/how-to/files/).
 
 Or run the wizard:
 
@@ -37,7 +39,7 @@ agx exec coder hermes chat
 > /personality technical
 ```
 
-To define a custom named personality that survives sessions, add it to `<data-dir>/coder/.data/config.yaml`:
+To define a custom named personality that survives sessions, add it to the agent's `config.yaml` (`agx edit coder config.yaml` validates it before writing):
 
 ```yaml
 agent:

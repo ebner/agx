@@ -131,7 +131,7 @@ The cost is 9p/virtiofs mount overhead for SQLite-heavy workloads. The opt-out i
 | `templates.py` | Bootstrap script, sandbox Dockerfile, cont-init fix-perms hook, fallback image tags. |
 | `vm.py` | VM lifecycle: init / start / stop / shell / status / resize / rebuild / snapshot / restore / destroy. |
 | `compose.py` / `compose_runner.py` | Compose mutation (flock + atomic rename), service fragments, port allocator, image allowlist + docker compose verbs. |
-| `hermes_config.py` | Round-trip edits to per-agent config.yaml. Dashboard refusal lives here. |
+| `hermes_config.py` | Round-trip edits to per-agent (and per-profile) config.yaml, with an optimistic-concurrency check before each write. |
 | `journal.py` | Phase journals for multi-phase mutations (create/remove/rename/upgrade/rebuild). |
 | `agents_cmd.py` | create / list / remove / rename / reseat. |
 | `ops.py` | start / stop / restart / logs / exec / setup / doctor. |
