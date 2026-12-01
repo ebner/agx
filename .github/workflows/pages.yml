@@ -41,15 +41,17 @@ jobs:
           git checkout --quiet "$tag"
           echo "Building $tag"
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          package_json_file: site/package.json
-
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: site/.nvmrc
+
+      # pnpm via corepack (ships with Node 24), at the version pinned in
+      # site/package.json "packageManager". Not pnpm/action-setup: the
+      # repository only allows GitHub-owned and verified actions.
+      - name: Enable pnpm (corepack)
+        working-directory: site
+        run: corepack enable && pnpm --version
 
       - name: Install (locked)
         run: pnpm --dir site install --frozen-lockfile
