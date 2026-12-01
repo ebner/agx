@@ -86,13 +86,16 @@ jobs:
         run: corepack enable && pnpm --version
 
       - name: Install (locked)
-        run: pnpm --dir site install --frozen-lockfile
+        working-directory: site
+        run: pnpm install --frozen-lockfile
 
       - name: Check (astro check)
-        run: pnpm --dir site check
+        working-directory: site
+        run: pnpm check
 
       - name: Build (fails on broken internal links)
-        run: pnpm --dir site build
+        working-directory: site
+        run: pnpm build
 
       - name: Check site URLs used outside the site
         run: python3 scripts/check_site_urls.py
