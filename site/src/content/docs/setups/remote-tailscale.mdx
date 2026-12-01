@@ -1,0 +1,52 @@
+---
+title: "Remote access with Tailscale"
+description: "Reach the web UI and the VM from your phone or laptop over your tailnet, without SSH tunnels."
+sidebar:
+  order: 4
+---
+
+import Diagram from '../../../components/Diagram.astro';
+
+Everything agx publishes is bound to `127.0.0.1` inside the VM, so by default nothing is reachable
+from your other devices. This setup puts the VM on your tailnet and then deliberately publishes one
+thing on it, Hermes' web UI with sign-in. It works with the VM backends (`libvirt`, `multipass`); on
+`bare_metal`, install Tailscale on the host yourself.
+
+<Diagram name="setup-tailscale" />
+
+## Join the tailnet
+
+Agent ports are published on `127.0.0.1` inside the VM. To reach them (and the [web UI](/agx/how-to/web-ui/)) from your other devices without SSH tunnels, put the VM on your tailnet (VM backends only — on bare metal, install Tailscale on the host yourself):
+
+```bash
+agx tailscale up                        # prints a login URL; or --auth-key <key> for a non-interactive join
+agx tailscale status                    # tailnet IPs + ports published in docker-compose.override.yml
+agx tailscale down                      # leave the tailnet (tailscaled stays installed)
+agx tailscale upgrade                   # upgrade the tailscale package in the VM
+```
+
+Tailscale runs as a system service in the VM, not as a container. Ports the toolkit publishes are bound to `127.0.0.1` and stay private; to expose one on the tailnet, publish it without that prefix in `docker-compose.override.yml` (for example `9119:9119` for the Hermes Webapp or dashboard, which then requires sign-in).
+
+## Publish the web UI on the tailnet
+
+Hermes' browser UI (the gateway Webapp) is off by default. [The web UI](/agx/how-to/web-ui/) walks
+through turning it on; for tailnet access, publish its port in `docker-compose.override.yml`
+without the `127.0.0.1` prefix:
+
+```yaml
+services:
+  hermes-coder:
+    ports:
+      - "9119:9119"   # reachable over Tailscale; "127.0.0.1:9119:9119" keeps it VM-only
+```
+
+Any listener outside loopback must require sign-in. Hermes refuses to serve one without a sign-in
+provider, and `agx doctor` checks the live listeners (`coder.web_access`). `agx tailscale status`
+lists the ports published in the override file as tailnet URLs.
+
+## Re-authenticate from your phone
+
+A Hermes agent on a ChatGPT-subscription Codex login has to re-authenticate every few weeks (see
+[Codex authentication](/agx/how-to/codex-auth/)). The device-code URL works from a phone browser;
+with `agx tailscale up` + an SSH app you can run the `hermes auth add` line from the phone too.
+`agx doctor-cron` tells you when it is needed (see [Health checks and alerts](/agx/how-to/doctor-cron/)).

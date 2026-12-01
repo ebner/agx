@@ -1,0 +1,66 @@
+---
+title: "macOS (Multipass)"
+description: "The default on macOS: one Multipass VM, with the data dir shared through a native Multipass mount."
+sidebar:
+  order: 2
+---
+
+import Diagram from '../../../components/Diagram.astro';
+
+On macOS, `agx vm init` without `--backend` creates a single [Multipass](https://canonical.com/multipass)
+VM. The host shells out only to `multipass` (launch, exec, transfer, mount), never to the Docker
+daemon inside the VM. The VM is the outer trust boundary; inside it, rootless Docker runs one
+container per agent. Multipass is also available on Linux with `--backend multipass`.
+
+<Diagram name="setup-multipass" />
+
+:::note
+The `multipass` backend has seen less testing than `libvirt`, the Linux default.
+:::
+
+## Install
+
+```bash
+brew install --cask multipass
+brew install pipx
+pipx install git+https://github.com/ebner/agx.git
+
+agx vm init --data-dir /data/agents                    # files live on the host
+agx vm init --data-dir /data/agents --data-dir-in-vm   # SQLite WAL works; files visible only via archives
+agx create coder --type hermes --setup
+```
+
+The VM defaults to 4 vCPUs, 8 GB RAM and a 25 GB disk (`agx vm init --cpus/--memory/--disk`).
+[Install agx](/agx/get-started/install/) has the full quickstart.
+
+## How the data dir reaches the VM
+
+The host data dir is mounted at `/home/ubuntu/agents` in the VM with an explicit uid/gid mapping,
+as a **native** Multipass mount (`multipass mount --type native`). The default `classic` mount type
+(fuse.sshfs) cannot be used: rootless Docker cannot bind-mount paths from it into a container.
+Native mounts can only be added while the VM is stopped, so when agx has to add one it stops the VM,
+mounts, and starts it again; mounts persist across reboots, so that is a one-time cost. A Multipass
+mount does not always survive a stop/start, so `agx vm start` verifies it, remounts if needed, and
+runs a write/read probe.
+
+SQLite's WAL mode, which Hermes' kanban, session and insights stores use, does not work reliably
+across the VM's shared folder. For SQLite-heavy agents, initialise with `--data-dir-in-vm` (state on
+the VM's ext4 disk, host access through `agx export` archives) or move an existing deployment with
+[`agx vm migrate-data`](/agx/how-to/migrate-data-into-vm/).
+
+## What differs from libvirt
+
+- **No GPU passthrough.** Local models run on the CPU; see [Local inference](/agx/how-to/local-inference/).
+- **Snapshots work on a running VM** (`multipass snapshot`); on libvirt with a host-mounted data dir
+  the VM has to stop briefly.
+- **`agx mount add` restarts the VM** (about 30 s) to add the native mount; `agx mount remove`
+  unmounts live. See [Sharing host folders](/agx/how-to/files/#sharing-host-folders-with-an-agent-agx-mount).
+- **Reaching an Ollama on your Mac:** `localhost` in the VM is the VM itself. Use the Multipass NAT
+  gateway (`multipass info <vm>` shows it; typically `10.<x>.<y>.1`); see
+  [Memory backends](/agx/how-to/memory/).
+- **Apple Silicon** runs the arm64 images; a few upstream images need awareness, see
+  [Running on arm64](/agx/how-to/backends/#running-on-arm64--raspberry-pi-5).
+
+The full side-by-side comparison is in
+[What's the same vs different vs Multipass](/agx/setups/linux-libvirt/#whats-the-same-vs-different-vs-multipass),
+and the backend matrix in [Backends](/agx/how-to/backends/).

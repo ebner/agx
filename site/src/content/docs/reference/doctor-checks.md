@@ -1,0 +1,83 @@
+---
+title: "Doctor checks"
+description: "Every check agx doctor runs, what it looks at, and when it warns or fails."
+sidebar:
+  order: 4
+---
+
+`agx doctor [name]` runs every check below and prints one line per check with its status: `ok`,
+`warn` or `fail`. With a name, the per-agent checks run for that agent only. It exits 0 when
+nothing failed and 3 when any check failed (warnings don't change the exit code); `agx --json doctor`
+returns the same results as one JSON document. To run it on a schedule and get mail when the result
+changes, see [Health checks and alerts](/agx/how-to/doctor-cron/).
+
+Per-agent checks are named after the agent, for example `coder.version`. Checks for opt-in features
+(Firecrawl, local inference, Tailscale, host views) only appear once the feature is in use.
+
+## Deployment checks
+
+| Check | What it looks at |
+|---|---|
+| `vm_reachable` | The VM is running. |
+| `data_dir_exists` | `fail` when the host data dir is missing; the deployment checks below it are then skipped. |
+| `mount_round_trip` | A write/read probe through the data-dir share in the VM (skipped on `bare_metal`). |
+| `override_mirror` | `--data-dir-in-vm` only: the host `docker-compose.override.yml` has its in-VM mirror. |
+| `user_docker_service` | The rootless Docker user service is active. |
+| `disk_space` | Free space on the host data dir: `warn` below 15 %, `fail` below 5 %. |
+| `vm_disk` | Free space on the VM root disk (on `bare_metal`: the host root fs), which holds the Docker image cache: `warn` below 15 %, `fail` below 5 %. Superseded image tags from past upgrades are the usual culprit. |
+| `container_logs` | Container-log rotation is configured in the Docker daemon, and no container of the project still logs without a size limit (those need a recreate). |
+| `vm_memory` | `MemAvailable` in the VM: `warn` below 1 GiB, `fail` below 256 MiB. |
+| `vm_load` | 1-minute load per CPU: `warn` above 1.0, `fail` above 2.0. |
+| `journals` | `warn` when a phase journal is older than 24 hours (an interrupted operation). |
+| `port_conflicts` | `fail` when two services publish the same host port. |
+| `codex_auth` | The toolkit-scoped Codex login used only by the Codex sandbox skill: `ok` when absent, `warn` when it expires within 7 days, `fail` when expired or unreadable. |
+| `arm64_emulation` | On arm64 with Firecrawl installed: `warn` that `nuq-postgres` runs under emulation. |
+| `firecrawl_running` | `warn` when agents are wired to Firecrawl but its containers aren't running (quiet after `agx firecrawl down`). |
+| `inference_ollama`, `inference_llamacpp` | Health of the in-VM inference engines, once installed. |
+| `tailscale` | After `agx tailscale up`: `warn` when the VM isn't connected to the tailnet. |
+| `<name>.host_view` | A registered `agx access mount` view that isn't mounted, or is stale. |
+
+## Per-agent checks
+
+| Check | Agents | What it looks at |
+|---|---|---|
+| `<name>.container` | all | The container is running. |
+| `<name>.version` | all | The running image tag; `warn` when the compose pin and the live container's image differ (fix: `agx restart <name>`). |
+| `<name>.docker_socket` | Hermes | `warn` on the Docker socket mount of agents created before 2026-11 (fix: `agx reseat <name>`); `fail` when `terminal.backend` is `docker`. |
+| `<name>.data_dir_access` | Hermes | `/opt/data` is accessible to the runtime user (fix: `agx fix-perms <name>`). |
+| `<name>.hermes_doctor` | Hermes | Hermes' own `hermes doctor`: `warn` with the issues it reports, `fail` only when it couldn't run. |
+| `<name>.model_set` | Hermes | `warn` when a provider is configured but the top-level `model:` in `config.yaml` is empty. |
+| `<name>.credential_pool` | Hermes | `fail` when every pooled credential of the primary provider is `exhausted` or `dead`; the detail carries the re-auth one-liner. |
+| `<name>.profile_gateways` | Hermes | `warn` when a profile's gateway should be running but its s6 service is down or its log service is flapping. |
+| `<name>.web_access` | Hermes | Every configured web UI listener outside loopback requires sign-in (`fail` otherwise); `warn` on a listener that doesn't answer, or on the dashboard slot and a Webapp sharing a port. |
+
+## Summary
+
+The doctor surface is binary (ok / warn / fail) — drop it in cron and
+alert on warn+ exit codes. Currently checks:
+
+- `vm_reachable`, `mount_round_trip`, `user_docker_service`,
+  `port_conflicts`, `data_dir_exists`, `codex_auth`, journals,
+  `override_mirror` (`--data-dir-in-vm`: the host override file has its in-VM mirror),
+  per-agent container + docker-socket + hermes-doctor + `credential_pool`
+  (every pooled credential of the primary provider `exhausted`/`dead` in
+  Hermes' auth store — the "Provider authentication failed" class; detail
+  carries the in-container re-auth one-liner) +
+  data-dir-access + version (compose-pin vs running-image drift) +
+  host_view (a registered `agx access mount` view that isn't mounted, or is stale) +
+  web_access (every configured web UI listener outside loopback requires sign-in;
+  see "The web UI").
+- `firecrawl_running` — warns when firecrawl is defined in compose and
+  agents are still wired to it but the containers aren't running (the
+  state a VM rebuild/migration leaves behind). A stack stopped with
+  `agx firecrawl down` stays quiet.
+- `inference_ollama` / `inference_llamacpp` health probes and the
+  `arm64_emulation` check fire when the respective stacks are
+  installed.
+- `disk_space` — warn < 15% free, fail < 5%.
+- `vm_memory` — warn < 1 GiB available, fail < 256 MiB. Reads
+  `MemAvailable` from `/proc/meminfo` (kernel's reclaim-aware
+  accounting, not raw `free -used`).
+- `vm_load` — warn at load1/cpus > 1.0, fail > 2.0.
+
+Exit codes: 0 (all ok), 3 (any fail).

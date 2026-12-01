@@ -1,6 +1,8 @@
 ---
-title: Codex integration
-description: The two ways a Hermes agent can use OpenAI Codex, how each is authenticated, and OpenClaw's own plugin.
+title: "Codex integration"
+description: "The two ways a Hermes agent can use OpenAI Codex, how each is authenticated, and OpenClaw's own plugin."
+sidebar:
+  order: 6
 ---
 
 OpenAI's Codex CLI (`codex`, package `@openai/codex`) authenticates against a ChatGPT/Codex subscription via device-code OAuth and stores tokens at `~/.codex/auth.json` by default. This toolkit wires Codex into Hermes and OpenClaw without commingling those credentials with the user's personal `~/.codex/`.

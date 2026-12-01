@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="agx-diagram" viewBox="0 0 900 380" width="900" height="380" role="img" aria-labelledby="agx-setup-bare-metal-title agx-setup-bare-metal-desc">
+  <title id="agx-setup-bare-metal-title">The bare_metal backend</title>
+  <desc id="agx-setup-bare-metal-desc">There is no VM. The agx CLI and the data dir are on the host, and the host's own rootless Docker daemon runs one container per agent. The host itself is the outer trust boundary. Containers can use the host GPU directly through device flags in the override file.</desc>
+  <style>
+    .agx-diagram { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#c9d1d9; --card:#f6f8fa; --accent:#0f766e; --accent-soft:#e3f4f1; }
+    @media (prefers-color-scheme: dark) { .agx-diagram { --bg:#17181c; --fg:#e6edf3; --muted:#9ba5b0; --line:#3d444d; --card:#22252b; --accent:#2dd4bf; --accent-soft:#12302c; } }
+    :root[data-theme='light'] .agx-diagram { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#c9d1d9; --card:#f6f8fa; --accent:#0f766e; --accent-soft:#e3f4f1; }
+    :root[data-theme='dark'] .agx-diagram { --bg:#17181c; --fg:#e6edf3; --muted:#9ba5b0; --line:#3d444d; --card:#22252b; --accent:#2dd4bf; --accent-soft:#12302c; }
+    .agx-diagram text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--fg); }
+    .agx-diagram .agx-bg { fill: var(--bg); }
+    .agx-diagram .agx-zone { fill: none; stroke: var(--line); stroke-width: 1.5; }
+    .agx-diagram .agx-boundary { fill: var(--accent-soft); fill-opacity: 0.45; stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: 9 6; }
+    .agx-diagram .agx-inner { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+    .agx-diagram .agx-box { fill: var(--card); stroke: var(--line); stroke-width: 1.2; }
+    .agx-diagram .agx-agent { fill: var(--bg); stroke: var(--accent); stroke-width: 2; }
+    .agx-diagram .agx-opt { fill: var(--card); stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 5 4; }
+    .agx-diagram .agx-h { font-size: 15px; font-weight: 650; }
+    .agx-diagram .agx-n { font-size: 13.5px; font-weight: 600; }
+    .agx-diagram .agx-s { font-size: 12px; fill: var(--muted); }
+    .agx-diagram .agx-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; fill: var(--muted); }
+    .agx-diagram .agx-label { font-size: 12px; font-weight: 600; fill: var(--accent); }
+    .agx-diagram .agx-arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+    .agx-diagram .agx-arrowhead { fill: var(--muted); }
+  </style>
+  <defs>
+    <marker id="agx-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="agx-arrowhead" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+  </defs>
+  <rect class="agx-bg" x="0" y="0" width="900" height="380"/>
+  <rect class="agx-boundary" x="16" y="16" width="868" height="348" rx="12"/>
+  <text class="agx-label" x="36" y="44">LINUX HOST · THE ONLY OUTER BOUNDARY (NO VM)</text>
+  <text class="agx-s" x="36" y="62">single-user workstation or dedicated LLM box</text>
+  <rect class="agx-box" x="36" y="88" width="220" height="68" rx="8"/>
+  <text class="agx-n" x="52" y="114">agx CLI</text>
+  <text class="agx-s" x="52" y="135">host subprocess, DOCKER_HOST</text>
+  <rect class="agx-box" x="36" y="184" width="220" height="86" rx="8"/>
+  <text class="agx-n" x="52" y="210">&lt;data-dir&gt;</text>
+  <text class="agx-s" x="52" y="231">default ~/.local/share/agents,</text>
+  <text class="agx-s" x="52" y="250">bind-mounted directly</text>
+  <rect class="agx-opt" x="36" y="286" width="220" height="62" rx="8"/>
+  <text class="agx-n" x="52" y="312">GPU</text>
+  <text class="agx-s" x="52" y="333">native device access</text>
+  <rect class="agx-inner" x="300" y="88" width="564" height="260" rx="10"/>
+  <text class="agx-n" x="316" y="114">Rootless Docker (your user, systemd --user)</text>
+  <rect class="agx-agent" x="316" y="132" width="160" height="70" rx="8"/>
+  <text class="agx-n" x="332" y="158">hermes-coder</text>
+  <text class="agx-s" x="332" y="179">Hermes Agent</text>
+  <rect class="agx-agent" x="490" y="132" width="160" height="70" rx="8"/>
+  <text class="agx-n" x="506" y="158">hermes-coder2</text>
+  <text class="agx-s" x="506" y="179">Hermes Agent</text>
+  <rect class="agx-opt" x="664" y="132" width="184" height="86" rx="8"/>
+  <text class="agx-n" x="680" y="158">Ollama</text>
+  <text class="agx-s" x="680" y="179">GPU device flags</text>
+  <text class="agx-s" x="680" y="198">via the override file</text>
+  <text class="agx-label" x="316" y="232">ONE CONTAINER PER AGENT · THE ONLY ISOLATION LEFT</text>
+  <text class="agx-s" x="316" y="256">a container escape lands on the host</text>
+  <text class="agx-s" x="316" y="278">no VM snapshots: agx export + a host snapshot tool</text>
+  <path class="agx-arrow" d="M256,122 H296" marker-end="url(#agx-arrow)"/>
+  <path class="agx-arrow" d="M256,227 H296" marker-start="url(#agx-arrow)" marker-end="url(#agx-arrow)"/>
+  <path class="agx-arrow" d="M256,317 H756 V222" marker-end="url(#agx-arrow)"/>
+</svg>

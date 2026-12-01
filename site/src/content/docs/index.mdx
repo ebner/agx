@@ -1,12 +1,111 @@
 ---
 title: agx
-description: Run long-lived AI agents on hardware you own.
+description: Run long-lived AI agents (Hermes Agent, OpenClaw) on hardware you own, each in its own rootless container inside a VM, with pinned images, upgrades that roll back, health alerts and scheduled exports.
 template: splash
+hero:
+  tagline: Run a few long-lived AI agents on hardware you own. Each agent gets its own rootless container, all inside one VM, with pinned images, upgrades that roll back, health alerts and exports your backup already covers.
+  actions:
+    - text: Get started
+      link: /agx/get-started/install/
+      icon: right-arrow
+    - text: How it is isolated
+      link: /agx/concepts/threat-model/
+      variant: minimal
+    - text: GitHub
+      link: https://github.com/ebner/agx
+      icon: external
+      variant: minimal
 ---
 
-- [Tutorial](/agx/get-started/tutorial/)
-- [Runbook](/agx/how-to/runbook/)
-- [Migrations](/agx/how-to/migration/)
-- [Architecture](/agx/concepts/architecture/)
-- [Threat model](/agx/concepts/threat-model/)
-- [Codex integration](/agx/concepts/codex-integration/)
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+import Diagram from '../../components/Diagram.astro';
+
+<Diagram name="hero" caption="One VM as the outer boundary, one rootless container per agent inside it, all state in a host directory you back up." />
+
+agx is a host-side CLI that runs [Hermes Agent](https://github.com/NousResearch/hermes-agent) by
+Nous Research and [OpenClaw](https://github.com/openclaw/openclaw) around the clock on a Linux or
+macOS machine you control, with the agents' state on your own disk.
+
+## Why agx
+
+<CardGrid>
+  <Card title="Two boundaries, not one" icon="seti:lock">
+    The VM is the outer boundary and one rootless Docker container per agent the inner one. A
+    compromised agent that escapes its container is still inside the VM.
+  </Card>
+  <Card title="No Docker socket in agents" icon="warning">
+    No agent container gets the Docker socket, which would hand it the whole daemon and every
+    other agent's data.
+  </Card>
+  <Card title="Pinned images, upgrades that roll back" icon="rocket">
+    Exact image tags, never `:latest`. `agx upgrade` snapshots the agent's data (and the VM) first,
+    runs the health checks, and rolls back on failure.
+  </Card>
+  <Card title="Health checks that mail you" icon="approve-check">
+    `agx doctor` checks the VM, the mount, Docker and each agent; `agx doctor-cron` mails you when
+    a check turns red, and when upstream ships a release.
+  </Card>
+  <Card title="Your backup, your disk" icon="document">
+    All agent state lives in one host directory. Your existing backup (borg, restic, duplicity)
+    covers it; `agx export` adds clean per-agent archives on a schedule.
+  </Card>
+</CardGrid>
+
+## Pick your path
+
+<CardGrid>
+  <LinkCard title="Linux desktop or server" description="The default: a libvirt VM, optionally with GPU passthrough." href="/agx/setups/linux-libvirt/" />
+  <LinkCard title="macOS" description="One Multipass VM." href="/agx/setups/macos-multipass/" />
+  <LinkCard title="Dedicated LLM box" description="Bare metal, native GPU, weaker boundary." href="/agx/setups/bare-metal-llm-box/" />
+  <LinkCard title="Reach it from your phone" description="Tailscale and the web UI with sign-in." href="/agx/setups/remote-tailscale/" />
+  <LinkCard title="A family assistant" description="One agent, profiles, or several agents?" href="/agx/setups/family-assistant/" />
+  <LinkCard title="Your first agent" description="Create, personalise, connect, upgrade." href="/agx/get-started/first-agent/" />
+</CardGrid>
+
+## Security in short
+
+- Outer trust boundary: the VM (multipass or libvirt backends). Under `--backend bare_metal` there is no VM — the host is the boundary, which is why bare-metal is opt-in for single-user workstations only.
+- Inner trust boundary: one Docker container per agent, rootless.
+- No agent container gets the Docker socket, because it would hand the agent the whole daemon. As a result Hermes' docker sandbox isn't available, and the LLM's tools run inside the agent's own container.
+- The web UI is off by default; once published, it must require sign-in (`agx doctor` checks).
+
+The full picture is in the [threat model](/agx/concepts/threat-model/).
+
+## How agx compares
+
+agx is for running a few **long-lived personal agents around the clock on hardware you own**, with their state on your own disk. Other ways to run Hermes or OpenClaw solve different problems:
+
+| | Isolation | Where agent state lives | Built for |
+|---|---|---|---|
+| **agx** | One VM (or none, on bare metal) shared by all agents + one rootless container per agent | Host directory you back up yourself | 24/7 messaging agents; pinned versions, upgrade with rollback, health alerts, scheduled exports |
+| **Upstream Docker images** ([Hermes](https://hermes-agent.nousresearch.com/docs/user-guide/docker), [OpenClaw](https://docs.openclaw.ai/install/docker)) | One container on your regular Docker daemon | Host bind mount | The quickest start; upgrades, backups and monitoring are up to you |
+| **Agent-side tool sandboxing** (Hermes [terminal backends](https://hermes-agent.nousresearch.com/docs/user-guide/configuration), OpenClaw [sandboxing](https://docs.openclaw.ai/gateway/sandboxing)) | Only the commands the agent's tools run; the agent process itself, with its credentials and memory, is not isolated | Unchanged | Complementary, except the Docker-based backends: they need the Docker socket, which agx agents don't get |
+| **[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/)** (`sbx`, with community [Hermes](https://hub.docker.com/r/sbx/hermes-agent-kit) and [OpenClaw](https://hub.docker.com/r/sbx/openclaw) kits) | One microVM per agent, outbound traffic limited to an allow-list, API keys injected by a host proxy | Inside each sandbox (removed with it) | Interactive coding-agent sessions on a developer machine |
+| **[NanoClaw](https://nanoclaw.dev/)** | Agents in containers (Docker / Apple Container) | Per-group mounted directories | A different assistant (Claude Agent SDK) designed around container isolation |
+| **Hosted templates** (e.g. [Railway](https://railway.com/deploy/hermes-agent-official)) | The provider's | The provider's servers | Not running hardware yourself |
+
+Where agx is weaker today: all agents share one VM (sbx gives each its own), agents can reach any host on the internet (sbx enforces an allow-list), and API keys live in the agent's container environment (sbx and NanoClaw keep them in a host-side proxy or vault).
+
+## Status
+
+A personal, single-maintainer project that the author runs daily. The `libvirt` backend (the Linux default) is the most exercised path; `multipass` (the macOS default) has seen less testing, GPU passthrough is still experimental, and `bare_metal` is opt-in. Before 1.0, expect breaking changes — run `agx reseat <name>` after upgrading the toolkit. Issues and pull requests are welcome and handled on a best-effort basis.
+
+## FAQ
+
+**Which agents does agx run?** Hermes Agent and OpenClaw, from their official images on an
+allowlist. Most of the day-2 tooling is Hermes-shaped; see [Hermes and OpenClaw](/agx/concepts/hermes-vs-openclaw/).
+
+**Do I need a VM?** On Linux and macOS, agx creates one for you (libvirt or Multipass). On a
+trusted single-user Linux box you can skip it with `--backend bare_metal`, at the cost of the outer
+boundary; see [Backends](/agx/how-to/backends/).
+
+**Where is my data, and how do I back it up?** In the data dir you pass to `agx vm init`; see
+[Data layout](/agx/concepts/data-layout/). agx does not implement a backup engine: point your host
+backup at that directory and schedule `agx export-cron`; see [Backups and exports](/agx/how-to/backups-export/).
+
+**Can it run local models?** Yes: `agx inference` runs Ollama and llama.cpp inside the VM, and
+`agx ollama configure` points the memory backends and `agx model use` at an Ollama you already
+run elsewhere; see
+[Local inference](/agx/how-to/local-inference/).
+
+**Is it affiliated with Nous Research or OpenClaw?** No. agx is an independent project. It is not affiliated with or endorsed by Nous Research, the OpenClaw project, OpenAI, Anthropic, Docker Inc. or Canonical; product names are trademarks of their respective owners.

@@ -1,42 +1,49 @@
 ---
-title: Architecture
-description: How the agx CLI, the VM backends, the data dir and the agent containers fit together.
+title: "Architecture"
+description: "How the agx CLI, the VM backends, the data dir and the agent containers fit together."
+sidebar:
+  order: 1
 ---
 
-```
-┌──────────────────────────────── host ─────────────────────────────────┐
-│                                                                       │
-│   $ agx …                                                             │
-│        │                                                              │
-│        ▼                                                              │
-│   ┌────────────┐    ┌───────────────────────────────┐                 │
-│   │  agx CLI   │───►│ mp.py — VM-backend dispatcher │                 │
-│   └────────────┘    └───────────────┬───────────────┘                 │
-│        │            ┌───────────────┼────────────────┐                │
-│        │            ▼               ▼                ▼                │
-│        │      backends/       backends/        backends/              │
-│        │      multipass.py    libvirt.py       bare_metal.py          │
-│        │      (`multipass`)   (virsh + ssh/scp) (host subprocess —    │
-│        │            │               │            no VM at all)        │
-│        │            └───────┬───────┘                                 │
-│        ▼                    │   ┌──────────────── VM ("agents") ───┐  │
-│   <data-dir>/               │   │                                  │  │
-│     docker-compose.yml ◄────┼──►│  /home/ubuntu/agents/            │  │
-│     .env                    │   │   (9p or virtiofs mount)         │  │
-│     <coder>/.data/  ◄───────┼──►│   <coder>/.data/                 │  │
-│     <personal>/.openclaw/ ◄─┼──►│   <personal>/.openclaw/          │  │
-│     .codex/auth.json ◄──────┼──►│   .codex/auth.json (skill only)  │  │
-│     backups/                │   │                                  │  │
-│     .upgrades/              │   │  rootless dockerd (user ubuntu)  │  │
-│     .journal/               │   │  ┌──────────────┐ ┌─────────────┐│  │
-│                             │   │  │ hermes-coder │ │openclaw-…   ││  │
-│                             │   │  │ (container)  │ │(container)  ││  │
-│                             │   │  └──────────────┘ └─────────────┘│  │
-│                             │   └──────────────────────────────────┘  │
-│        ▼                                                              │
-│   duplicity (or any host backup) over <data-dir>                      │
-│                                                                       │
-└───────────────────────────────────────────────────────────────────────┘
+import Diagram from '../../../components/Diagram.astro';
+
+<Diagram name="hero" />
+
+The `agx` CLI runs on the host and drives one VM, the outer trust boundary. Inside it, a rootless
+Docker daemon runs one container per agent (the inner boundary) plus optional sibling services such
+as self-hosted Firecrawl and local inference engines. All agent state lives in the host data dir,
+which is mounted into the VM at `/home/ubuntu/agents`, so the host backup covers it. Agents talk
+outbound to LLM APIs and chat platforms; an optional `tailscaled` in the VM puts it on your tailnet.
+
+## Inside the CLI
+
+Every host↔VM call goes through one dispatcher (`mp.py`) to the backend module selected in
+`config.toml`; the data dir is shared into the VM (9p or virtiofs), except under
+`--data-dir-in-vm`, where it lives on the VM disk.
+
+```mermaid
+flowchart TB
+  user(["$ agx …"]) --> cli["agx CLI"]
+  cli --> mp["mp.py<br/>VM-backend dispatcher"]
+  mp --> mpb["backends/multipass.py<br/>multipass"]
+  mp --> lv["backends/libvirt.py<br/>virsh + ssh/scp"]
+  mp --> bm["backends/bare_metal.py<br/>host subprocess, no VM"]
+  mpb --> vm
+  lv --> vm
+  subgraph host["host"]
+    dd["&lt;data-dir&gt;/<br/>docker-compose.yml, .env,<br/>coder/.data/, personal/.openclaw/,<br/>.codex/auth.json (skill only),<br/>backups/,<br/>.upgrades/, .journal/"]
+    bk["duplicity (or any host backup)<br/>over &lt;data-dir&gt;"]
+    dd --> bk
+  end
+  subgraph vm["VM (&quot;agents&quot;)"]
+    share["/home/ubuntu/agents/<br/>(9p or virtiofs mount)"]
+    dockerd["rootless dockerd (user ubuntu)"]
+    c1["hermes-coder"]
+    c2["openclaw-personal"]
+    dockerd --> c1
+    dockerd --> c2
+  end
+  dd <--> share
 ```
 
 Under `--backend bare_metal` the VM box disappears: the rootless Docker
@@ -75,6 +82,28 @@ plus the dispatcher, never to `mp.py` alone.
 2. **`agx create`** allocates a free port (inside the flock), ensures the pinned image is pulled (the Hermes fragment pins `HOME` and `PATH` to the image's own values and deliberately sets no `user:` override under rootless Docker), writes a service fragment into `docker-compose.yml` via the staged-transfer mutation pattern, then `docker compose up -d <service>` inside the VM. Per-agent paths are bind-mounted from the host so backups round-trip cleanly. `--reuse-data` is allowed only if no live container currently maps the dir.
 3. **`agx upgrade`** resolves the target tag first — bare `upgrade <name>` implicitly fetches the latest upstream tag from GitHub Releases (`--tag` pins explicitly, `--recreate` force-refreshes at the current pin) and no-ops without downtime when the agent is already at the target. Otherwise it takes two snapshots (host-data `.tar.zst` + VM snapshot), pins the new tag via compose mutation, pulls, verifies via `docker image inspect`, recreates, runs `hermes config migrate` (Hermes only), then runs `doctor`. Auto-reverts the compose tag on any failure; both snapshot ids are reported so the user can `agx rollback <name>` (or `--snapshot <id>` to pick a specific one). Interrupted upgrades resume from a journal that recorded the original old→new tags.
 4. **`agx doctor`** runs a layered health probe (VM reachable, mount round-trip, rootless docker service active, disk/memory/load, port conflicts, dangling journals, Codex auth + token expiry; per-agent: container state, docker socket, `hermes doctor`, `/opt/data` access, Codex mount, version pin-vs-running drift; project-level: firecrawl and inference stack health when installed, registered host views mounted).
+
+### How a compose write happens
+
+The CLI owns `docker-compose.yml`; every change takes the same path, so a crash never leaves a
+half-written file in place (see [Compose-file mutation](/agx/concepts/threat-model/#6-compose-file-mutation)):
+
+```mermaid
+sequenceDiagram
+  participant CLI as agx CLI (host)
+  participant Stage as data-dir .staging/
+  participant VM as VM project dir
+  CLI->>CLI: take the .agents.lock flock
+  CLI->>CLI: round-trip edit (ruamel.yaml)
+  CLI->>Stage: write the new file
+  Stage->>VM: transfer as .compose.PID.UUID.new
+  VM->>VM: docker compose config -q (validate)
+  VM->>VM: mv onto docker-compose.yml (atomic rename)
+  CLI->>Stage: clean up temp files
+```
+
+The steps of `agx upgrade`, with its snapshots and automatic rollback, are drawn in
+[How an upgrade runs](/agx/how-to/upgrade-rollback-prune/#how-an-upgrade-runs).
 
 ## Why a single mount
 
@@ -134,4 +163,4 @@ The cost is 9p/virtiofs mount overhead for SQLite-heavy workloads. The opt-out i
 | `permissions.py` | POSIX-ACL helpers for `agx mount add` (host folders the user owns): subuid math, setfacl argv builders, ACL-support probe — plus `run_with_sudo`, the printed-and-confirmed host sudo runner. Not used on agent data dirs. |
 | `fixperms_cmd.py` | `agx fix-perms <agent>`: stops, force-removes, recreates the container so the entrypoint runs fresh, then chowns `/opt/data` to the resulting hermes uid and chmods it 755 so the toolkit's `agx exec` (uid 1000) can traverse. Remediation for the recurring "files at uid 10000, EACCES" bug. Also owns `chown_hermes_install_paths` for image-baked paths. |
 | `firecrawl_cmd.py` | Self-hosted Firecrawl stack (5 containers, project-level). `up/down/status/destroy/logs`. Resolves upstream floating tags to `@sha256:…` digests on first run, writes to `<data-dir>/.firecrawl-state.json`, health-probes the api before reporting success. Agents get `FIRECRAWL_API_KEY`/`FIRECRAWL_API_URL` through compose env interpolation; `up` names agents whose container predates the settings. |
-| `conversations_cmd.py` | `agx conversations {status,export}` — read-only session stats from Hermes' `/opt/data/state.db` + Markdown transcript export (see [migration.md](/agx/how-to/migration/)). |
+| `conversations_cmd.py` | `agx conversations {status,export}` — read-only session stats from Hermes' `/opt/data/state.db` + Markdown transcript export (see [migration.md](/agx/how-to/migrate-hermes-openclaw/)). |

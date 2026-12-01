@@ -1,0 +1,84 @@
+---
+title: "A family assistant"
+description: "One Hermes agent for a household: when one container is enough, when to add Hermes profiles, and when to split into separate agents."
+sidebar:
+  order: 5
+---
+
+import Diagram from '../../../components/Diagram.astro';
+
+A common first deployment is a household assistant: one bot in the family chat, run by one Hermes
+agent. The question it raises sooner or later is how many agents you need: one per topic, one per
+person, or one for everything. The answer below is the toolkit's recommendation: start with one
+container, add Hermes profiles for personas that share a trust level, and split into separate
+toolkit agents only when trust, provider, connectivity or upgrade cadence really differ. What
+profiles, personalities and skills are is explained in
+[Agents, profiles and skills](/agx/concepts/agents-profiles-skills/).
+
+<Diagram name="setup-family" />
+
+**Rule of thumb: one container = one agent = one Hermes installation = one bot identity.** Upstream Hermes positions profiles as full production agents, and its own default Docker topology is one container hosting many profile gateways. This toolkit deliberately doesn't follow that default: the container is the isolation boundary profiles don't provide (upstream is explicit that profiles do not sandbox the agent), and the toolkit's management surface targets one Hermes home per container. Here, profiles are for personas that share a trust level: several `$HERMES_HOME`s in one container, each optionally with its own messaging gateway (see [Working with profiles](/agx/concepts/agents-profiles-skills/#working-with-hermes-profiles-inside-one-container)). The toolkit manages them through `--profile` flags; anything with a different risk level gets its own container.
+
+Your instinct will be "one agent per topic" — *finance*, *family*, *health*, etc. Resist it. Start small and earn the splits.
+
+## The default: one container, one persona
+
+For most home/family deployments, the right starting point is **one toolkit agent**:
+
+```bash
+agx create home --type hermes --setup
+```
+
+One Mattermost bot. One `SOUL.md`. One neutral voice that replies in family chat. Cheaper to run, easier to back up, and easier to reason about than anything more.
+
+Add skills later as needs surface — `hermes skills browse` and `hermes skills search <keyword>` discover what's in the registry, `hermes skills install <id>` adds one. Start with zero and grow; skills are cheap to add and remove. See [Install skills](/agx/get-started/first-agent/#install-skills).
+
+## Earn a separate toolkit agent (container) when…
+
+…at least one of these is genuinely true:
+
+1. **Different LLM provider per agent.** *Health* runs against a local Llama for privacy; *finance* uses Codex.
+2. **Different messaging connectivity.** *Family* on Mattermost, *work* on Slack — isolated so a Slack adapter bug can't kill the family bot. (Each toolkit agent runs its own gateway against its own bot token — see [Connect to a messaging platform](/agx/get-started/first-agent/#connect-to-a-messaging-platform).)
+3. **Different upgrade cadence.** You want to canary a new Hermes version on the low-stakes agent first.
+4. **Hard resource isolation.** Different CPU/mem caps, different restart policy.
+5. **Strong blast-radius isolation between domains.** A compromised skill in *finance* must not even *see* the *health* agent's auth or data.
+
+If none of those apply, you probably don't need a second container.
+
+## Earn a Hermes-internal profile when…
+
+…you want a *cheap, state-isolated* second `$HERMES_HOME` inside one container, used **interactively** (not gateway-exposed — see [Working with profiles](/agx/concepts/agents-profiles-skills/#working-with-hermes-profiles-inside-one-container)). Real use cases:
+
+1. **Scratch persona.** `hermes profile create scratch --clone default` → experiment → `hermes profile delete scratch`. Faster than `agx create`/`agx remove`.
+2. **Contain an experiment's state.** Clone to `experiment`, test a new `SOUL.md`, a rewritten config, or an unfamiliar skill without polluting your main profile's config, sessions, or memories — then promote (`hermes profile use experiment`) or discard. This contains *state*, not *privileges*: the experiment still runs with the same filesystem access as the default profile.
+3. **A/B test personalities** without container churn.
+4. **Try a profile distribution.** `hermes profile install <git-url>` installs a packaged agent (personality + skills + cron jobs + config, distributed as a git repo) as a new profile — evaluate it in isolation before adopting its pieces into your main profile.
+5. **Shared VM with another human.** Each person gets their own profile so sessions, skills, and auth don't cross-pollute. (Rare in personal use.)
+
+## What profiles are NOT for
+
+**Profiles are not a security boundary.** The Hermes docs are explicit: "Profiles do not sandbox the agent." Every profile in a container has the same filesystem access, and tool subprocesses share the real `HOME` across profiles by default (opt into stricter separation per profile with `terminal.home_mode: profile` in that profile's `config.yaml`). If a persona handles data that must survive another persona's compromised skill, that's a second container (criterion 5 above), full stop.
+
+**Profiles are not a substitute for a second container when trust differs.** Upstream runs each profile's gateway as a first-class s6-supervised service, and this toolkit supports that (see [Working with profiles](/agx/concepts/agents-profiles-skills/#working-with-hermes-profiles-inside-one-container)): the cont-init hook and `agx doctor` cover profile gateways, and `agx secret`, `agx model use`, `agx memory` and `agx conversations` accept `--profile`. But every profile in a container can read every other profile's files, so personas with different sensitivity still belong in separate toolkit agents.
+
+**Independent profile gateways cannot share a bot token.** The Hermes docs are explicit:
+
+> Each profile runs its own gateway as a separate process with its own bot token. If two profiles accidentally share a token, the second gateway will be blocked with a clear error naming the conflicting profile.
+
+Since v2026.8, Hermes' *multiplexed* gateway mode is the exception: one bot token can serve several profiles, routed by guild, chat or thread id (`profile_routes`). One unsafe security setting in any routed profile stops the whole multiplexer.
+
+If you want channel-aware persona switching, you have four options:
+
+- **One bot, one voice, topical skills** (the default above; the bot adapts to context via skills).
+- **One bot, one voice, `/personality <name>` runtime overlay** (manual: the bot still defaults to the agent's `SOUL.md`, but interactive users can switch the voice mid-session).
+- **One bot, several profiles, multiplexed routing** (`profile_routes`): one container, one bot token, a profile per channel or chat. Each persona gets its own state and secrets, but they share a trust level (see above).
+- **Separate bot users + separate toolkit agents** — one container per persona, each with its own Mattermost bot user. Use this when the personas really are different agents with different skills, different LLM, or different data-blast-radius needs.
+
+## Worked examples for the finance/family/health scenario
+
+- **A. Cheap default.** One `home` container, one Mattermost bot, skills added on demand. Start here unless you have a reason not to.
+- **B. Privacy split.** Two containers: `home` (finance + family on the family Mattermost) and `health` (separate container, possibly a different LLM, possibly not even on Mattermost — answers via the local dashboard or a private bot). Earned by criteria 1 and 5.
+- **C. Profile as scratch experiment.** One `home` container in production. When you want to try a "stricter financial advisor" voice: `hermes profile create stricter-fin --clone default`, iterate interactively, decide, then either `profile use` it or delete. Profiles shine here precisely because they're disposable.
+- **D. Three containers.** Only if each meaningfully differs. The cost is three Mattermost bot users (Hermes won't let two share one), three ports, three sets of upgrade decisions. Rare for personal use.
+
+The rest of this tutorial assumes the default — one toolkit agent named `coder` — but the commands apply identically whether you have one agent or several.

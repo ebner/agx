@@ -1,0 +1,115 @@
+---
+title: "Bare metal (dedicated LLM box)"
+description: "No VM: agent containers run on the host's rootless Docker. Native GPU access, but the host becomes the trust boundary."
+sidebar:
+  order: 3
+---
+
+import Diagram from '../../../components/Diagram.astro';
+
+:::caution[The host becomes the trust boundary]
+With `--backend bare_metal` there is no VM. A compromised agent that escapes its container reaches
+the host directly; rootless Docker is the only isolation layer left. Use it only where the host is
+already trusted: a single-user dev workstation or a dedicated LLM box. `agx vm init` warns about
+this explicitly. See the [threat model](/agx/concepts/threat-model/#the-outer-boundary-depends-on-the-backend).
+:::
+
+<Diagram name="setup-bare-metal" />
+
+Bare-metal runs agent containers directly on the host with rootless Docker — no Multipass, no libvirt, no VM at all. It's the right answer when:
+
+- You're on a **single-user dev workstation** where the VM trust boundary is overkill — the same human runs the editor, browser, and shell anyway.
+- You want **native GPU access** for local LLMs (Strix Halo / Ryzen AI MAX, dedicated AMD/NVIDIA cards) without the libvirt vfio-pci passthrough dance.
+- You want **fast init**: no cloud-image download, no cloud-init bring-up, no virtio overhead.
+
+## What you trade away
+
+- **The VM trust boundary.** A compromised agent that escapes a container is on your host, period. AGENTS.md's defense-in-depth rationale leans on the VM to absorb skill-marketplace malware; bare-metal forfeits that. Only use bare-metal where the host is *already* trusted.
+- **Full-state rollback during upgrades.** `agx upgrade` still snapshots the host data-dir via tarball (so agent state can be reverted), but there's no VM snapshot of the rootless-Docker engine or OS state.
+- **Snapshots in general.** `agx vm snapshot` / `restore` refuse on bare-metal — use `agx export` for data archives, and host-level tools (duplicity, restic, btrfs/zfs) for full-host snapshots.
+
+## Prerequisites
+
+The toolkit's bare-metal bootstrap is **verify-only**: it probes for rootless Docker and refuses if anything's missing rather than running `sudo apt` on your behalf. Install these yourself first:
+
+```bash
+# 1. Apt packages
+sudo apt install uidmap dbus-user-session docker-compose-plugin
+
+# 2. Enable lingering so systemd --user services survive logout
+sudo loginctl enable-linger "$USER"
+
+# 3. Install rootless Docker
+curl -fsSL https://get.docker.com/rootless | sh
+
+# 4. Container-log rotation. Rootless Docker never rotates container logs by
+#    default; the VM bootstrap writes this file, bare-metal leaves it to you.
+#    Do it BEFORE creating agents: log-opts bind at container create time.
+mkdir -p ~/.config/docker
+[ -e ~/.config/docker/daemon.json ] || cat > ~/.config/docker/daemon.json <<'JSON'
+{"log-driver": "json-file", "log-opts": {"max-size": "50m", "max-file": "3"}}
+JSON
+
+# 5. Start it + enable autostart (restart instead if it was already running)
+systemctl --user enable --now docker.service
+
+# 6. Sanity check
+docker version
+```
+
+If you already have a `daemon.json`, merge the `log-driver` / `log-opts` keys into it by hand. `agx vm init` warns when rotation is missing, and `agx doctor`'s `container_logs` check keeps warning — it also names containers created before rotation was set up (recreate them with `agx reseat <name>`). Without it, one chatty container fills your **host** root fs (the 2026-08 outage class, see AGENTS.md).
+
+If `/var/run/docker.sock` already exists (rootful Docker), the toolkit will refuse to run on top of it — uninstall rootful first or migrate via `dockerd-rootless-setuptool.sh install`. The toolkit's security model assumes the rootless user namespace; running on rootful would put compromised containers' processes as effective root on the host.
+
+## Init
+
+```bash
+# Bare-metal defaults the data-dir to ~/.local/share/agents
+agx vm init --backend bare_metal
+
+# Or pick your own path
+agx vm init --backend bare_metal --data-dir /data/agents
+
+# init re-runs are safe — the verify loop is idempotent
+```
+
+The init step does not provision a VM. It:
+
+1. Probes every rootless-Docker prerequisite, surfaces the exact missing-package commands if any fail
+2. Captures `[vm_runtime]` (socket path, host uid/gid) into `~/.config/agx/config.toml`
+3. Pins Hermes / OpenClaw image tags from GitHub releases
+4. Seeds the data-dir with `docker-compose.yml` + `.env`
+
+Output ends with a `bare_metal runtime ready (no VM)` line plus the standard trust-boundary warning.
+
+## Lifecycle differences
+
+| Command | Bare-metal behavior |
+|---|---|
+| `agx vm start` / `vm stop` | No-op (informational message). The host is always 'on'; stop individual agents via `agx stop <name>`. |
+| `agx vm shell` | Spawns a subshell with `CWD=<data-dir>` and `DOCKER_HOST=unix://<rootless socket>` already exported — `docker compose ...` and `agx exec ...` work immediately. |
+| `agx vm status` | Reports the host kernel and a synthesized "Running" state (consistent with VM-mode output for scripting). |
+| `agx vm snapshot` / `restore` | Refuse. Use `agx export` archives + a host snapshot tool. |
+| `agx vm resize` / `rebuild` | Refuse — host sizing is real hardware. |
+| `agx vm destroy` | Stops and removes all toolkit-managed containers (`docker compose down --remove-orphans`). Host data-dir is preserved; `rm -rf <data-dir>` manually for a complete reset. |
+| `agx create/start/stop/restart/logs/exec/setup/doctor/upgrade/rollback` | Work transparently — every host↔runtime call goes through the same backend dispatcher. Every `docker` call is pinned to the rootless socket recorded at init (`DOCKER_HOST` is forced; your shell's `DOCKER_HOST` / docker context is ignored), so cron jobs and shells pointing at another daemon can't redirect the toolkit. |
+| `agx upgrade` | Rollback point is the data-dir tarball only (no VM snapshot). |
+| `agx mount add/remove` | Binds the host folder directly; ACLs as on the VM backends. |
+| `agx access mount` | Works (agent files are subuid-owned on the host too). |
+| `agx tailscale ...` | Refuses — the toolkit never mutates the host OS. Install Tailscale on the host yourself. |
+| `agx vm migrate-data` | Refuses — the data dir is already on the host fs. |
+
+## Host reboot recovery
+
+`restart: unless-stopped` on every agent container, plus the rootless `docker.service` running as a `systemctl --user` unit (with `enable-linger` set in the prereqs above), brings the whole stack back without manual intervention.
+
+If `docker.service` isn't coming up on its own, check:
+
+```bash
+loginctl show-user "$USER" --property=Linger     # should print Linger=yes
+systemctl --user status docker.service            # should be active
+```
+
+## Local inference on bare-metal
+
+`agx inference up ollama` works the same on bare-metal — Ollama runs as a sibling Docker service. The win is GPU access: Ollama in a bare-metal container can use `--device /dev/kfd --device /dev/dri/renderD128` (ROCm/AMD) or `--gpus all` (NVIDIA Container Toolkit) to talk to the host GPU directly, while the host's X session keeps sharing the same GPU. No vfio-pci, no libvirt vGPU. The toolkit's `inference up` doesn't yet auto-wire those flags — add them via `docker-compose.override.yml` for now (tracked as a Phase 2 follow-up to issue #5).
