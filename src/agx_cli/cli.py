@@ -742,7 +742,7 @@ def conversations_export(name: str, to_dir: Path, profile: str | None) -> None:
     One ``<session_id>.md`` per session, with metadata header + per-
     message sections. Idempotent: existing files overwritten. Used
     for migration (Hermes→OpenClaw) and long-term archival. See
-    ``docs/migration.md`` for the runbook.
+    https://ebner.github.io/agx/how-to/migrate-hermes-openclaw/ for the steps.
     """
     _run(conversations_cmd.export, name, to_dir=to_dir, profile=profile)
 

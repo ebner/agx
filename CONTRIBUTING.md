@@ -41,6 +41,28 @@ It creates one disposable `itest-` agent (image pull on first run) and
 tears down everything it makes. See `tests/integration/conftest.py` for
 the safety guarantees before extending it.
 
+## Documentation
+
+The user docs are the site at https://ebner.github.io/agx/, built with
+[Astro Starlight](https://starlight.astro.build/) from `site/`. Previewing
+it needs Node 24 and pnpm 10 (`corepack enable` provides the pinned pnpm);
+CI runs the same checks:
+
+```bash
+pnpm --dir site install --frozen-lockfile
+pnpm --dir site dev                  # live preview at http://localhost:4321/agx/
+pnpm --dir site check                # astro check (types, frontmatter)
+pnpm --dir site build                # build; fails on any broken internal link or #anchor
+python3 scripts/check_site_urls.py   # site URLs in src/, README, AGENTS.md exist in the build
+pnpm --dir site preview              # serve the build at http://localhost:4321/agx/
+```
+
+Pages are Markdown under `site/src/content/docs/`; internal links include
+the `/agx/` base and end with `/` (`[web UI](/agx/how-to/web-ui/)`). After
+changing any command's help text, regenerate the CLI reference with
+`uv run python scripts/gen_cli_reference.py` (pytest fails until you do).
+The changelog page is generated from `CHANGELOG.md`; edit only that file.
+
 ## Conventions that are load-bearing
 
 `AGENTS.md` is the full internal engineering guide (architecture rules,

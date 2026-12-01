@@ -3,7 +3,7 @@
 `~/.config/agx/config.toml` is owned by the CLI. The pydantic v2 schema
 validates every load; tomlkit preserves any user comments across saves.
 
-The schema encodes the architecture (see docs/architecture.md): a single
+The schema encodes the architecture (https://ebner.github.io/agx/concepts/architecture/): a single
 host data-dir as the source of truth, captured VM runtime fields populated
 by BOOTSTRAP_OK, and pinned image tags managed by `vm init`.
 """

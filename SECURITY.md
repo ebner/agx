@@ -2,7 +2,7 @@
 
 This toolkit exists because running LLM agents means running code you did
 not write and cannot fully predict. Its security model is documented in
-[docs/threat-model.md](docs/threat-model.md) — read that first; it defines
+the [threat model](https://ebner.github.io/agx/concepts/threat-model/) — read that first; it defines
 the trust boundaries per backend (Multipass/libvirt VM boundary,
 bare-metal's deliberate forfeiture of it) and what the toolkit does and
 does not defend against.

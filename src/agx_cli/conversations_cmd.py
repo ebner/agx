@@ -10,7 +10,7 @@ Two subcommands:
 - ``export <name> --to <dir>`` — writes one Markdown transcript per
   session under ``<dir>/<session_id>.md``. Used for migration / archival
   (the OpenClaw side of a Hermes→OpenClaw cutover; see
-  ``docs/migration.md``).
+  https://ebner.github.io/agx/how-to/migrate-hermes-openclaw/).
 
 Reads the in-container SQLite session store at ``/opt/data/state.db``.
 Hermes-only. OpenClaw has its own session schema; out of scope unless we

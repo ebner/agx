@@ -1,7 +1,7 @@
 """Compose-file mutation with a strict atomicity contract.
 
 Pattern (a locked architecture rule — see AGENTS.md and
-docs/architecture.md):
+https://ebner.github.io/agx/concepts/architecture/):
 
 1. Hold ``flock`` on ``<data-dir>/.agents.lock`` for the duration.
 2. Read+mutate the compose doc with ``ruamel.yaml``. Reads come straight

@@ -38,7 +38,7 @@ classifiers = [
 Homepage = "https://github.com/ebner/agx"
 Repository = "https://github.com/ebner/agx"
 Issues = "https://github.com/ebner/agx/issues"
-Documentation = "https://github.com/ebner/agx/tree/main/docs"
+Documentation = "https://ebner.github.io/agx/"
 Changelog = "https://github.com/ebner/agx/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
@@ -55,6 +55,11 @@ agx = "agx_cli.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agx_cli"]
+
+# The docs site (site/) is a separate Node project; it is not part of the
+# Python distribution.
+[tool.hatch.build.targets.sdist]
+exclude = ["site/"]
 
 [tool.ruff]
 line-length = 100

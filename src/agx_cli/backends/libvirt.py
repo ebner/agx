@@ -53,7 +53,8 @@ def _require_linux_host() -> None:
     if platform.system() != "Linux":
         raise UserError(
             "libvirt backend is Linux-only. Use --backend multipass on "
-            f"{platform.system()}; see docs/runbook.md for the cross-platform matrix."
+            f"{platform.system()}; see https://ebner.github.io/agx/how-to/backends/ for the "
+            "cross-platform matrix."
         )
 
 
@@ -197,7 +198,8 @@ def verify_host() -> None:
             "libvirt host prerequisites missing:\n"
             + "\n".join(f"  - {p}" for p in problems)
             + f"\nInstall the stack: sudo apt install {_host_packages()}\n"
-            'See docs/runbook.md ("Using the libvirt backend"); on macOS use --backend multipass.'
+            "See https://ebner.github.io/agx/setups/linux-libvirt/#prerequisites; "
+            "on macOS use --backend multipass."
         )
 
 
