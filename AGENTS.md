@@ -224,6 +224,7 @@ The user docs are an Astro Starlight site in `site/` (pnpm, exact version pins, 
 - Subprocess invocations use list-form argv (never `shell=True`).
 - GitHub Actions are pinned to full commit SHAs with the version as a comment (`uses: owner/action@<sha> # v1.2.3`); the repo setting requires it, and Dependabot bumps SHA and comment together. Workflows keep `permissions: contents: read` unless a job needs more.
 - New cross-layer mistakes get added to the "Critical cross-layer pitfalls" section above.
+- **Documentation ships with the change — always.** Any change to functionality (a command, flag, default, config key, output, error message, supported version, backend behaviour, or anything a user or operator would notice) updates, in the same commit or PR: the affected pages under `site/src/content/docs/`, the README when it describes the changed part, diagrams and screenshots that show the changed behaviour, the generated CLI reference (`uv run python scripts/gen_cli_reference.py`; the drift test enforces it), `CHANGELOG.md` "Unreleased", and this file when a rule or pitfall changes. A change is not done until its docs are; "docs later" is not an option. Removing or renaming a feature removes or renames its docs too — no stale pages, examples or screenshots.
 
 ## Publication hygiene (this is a public repository)
 

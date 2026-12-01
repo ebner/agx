@@ -43,6 +43,11 @@ the safety guarantees before extending it.
 
 ## Documentation
 
+Documentation is part of every change: a pull request that changes
+functionality also updates the affected site pages, the README, diagrams or
+screenshots, the generated CLI reference and `CHANGELOG.md`. A change is not
+done until its docs are.
+
 The user docs are the site at https://ebner.github.io/agx/, built with
 [Astro Starlight](https://starlight.astro.build/) from `site/`. Previewing
 it needs Node 24 and pnpm 10 (`corepack enable` provides the pinned pnpm);
