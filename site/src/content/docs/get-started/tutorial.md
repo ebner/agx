@@ -1,10 +1,13 @@
-# Tutorial — agents end-to-end
+---
+title: Tutorial
+description: One Hermes agent and one OpenClaw agent end-to-end.
+---
 
-This walks the full lifecycle for one Hermes agent and one OpenClaw agent: create → personality → skills → messaging-platform connection → daily use → upgrade → tear-down. If you just want the cheat sheet, see [runbook.md](runbook.md).
+This walks the full lifecycle for one Hermes agent and one OpenClaw agent: create → personality → skills → messaging-platform connection → daily use → upgrade → tear-down. If you just want the cheat sheet, see [runbook.md](/agx/how-to/runbook/).
 
 ## 1. The model
 
-One toolkit-managed *agent* = one Docker container = one Hermes (or OpenClaw) installation with its own `$HERMES_HOME` bind-mounted at `<data-dir>/<name>/.data/`. The host CLI never talks to the in-VM Docker daemon directly — it goes through the configured VM backend (`multipass` by default; `libvirt` drives the VM via `virsh` + ssh/scp; `bare_metal` skips the VM entirely — see the [runbook](runbook.md)). This tutorial assumes the multipass default.
+One toolkit-managed *agent* = one Docker container = one Hermes (or OpenClaw) installation with its own `$HERMES_HOME` bind-mounted at `<data-dir>/<name>/.data/`. The host CLI never talks to the in-VM Docker daemon directly — it goes through the configured VM backend (`multipass` by default; `libvirt` drives the VM via `virsh` + ssh/scp; `bare_metal` skips the VM entirely — see the [runbook](/agx/how-to/runbook/)). This tutorial assumes the multipass default.
 
 ```
 host                       Multipass VM                     container
@@ -293,7 +296,7 @@ agx exec coder hermes chat -q "summarize today's PRs"  # one-shot, no TTY
 agx exec coder -- hermes webapp --status            # where the web UI is served, once enabled
 ```
 
-The browser UI is the gateway's **Webapp** (Hermes v0.23.4+). It is off by default; turning it on means publishing a port and configuring sign-in — see [the runbook](runbook.md#the-web-ui-gateway-webapp-and-the-older-dashboard). `agx doctor` checks that any web UI reachable beyond loopback requires sign-in.
+The browser UI is the gateway's **Webapp** (Hermes v0.23.4+). It is off by default; turning it on means publishing a port and configuring sign-in — see [the runbook](/agx/how-to/runbook/#the-web-ui-gateway-webapp-and-the-older-dashboard). `agx doctor` checks that any web UI reachable beyond loopback requires sign-in.
 
 ### 4.6 Monitor, debug
 
@@ -316,7 +319,7 @@ agx export --all
 agx export-cron install --time 02:30
 ```
 
-Heads-up on retention: the default backups dir is a rolling window — each export prunes the agent's archives down to the newest `[export_cron].keep_last` (default 14). Long-term history is your host backup's job; see the [runbook's retention section](runbook.md#backup-retention).
+Heads-up on retention: the default backups dir is a rolling window — each export prunes the agent's archives down to the newest `[export_cron].keep_last` (default 14). Long-term history is your host backup's job; see the [runbook's retention section](/agx/how-to/runbook/#backup-retention).
 
 ### 4.8 Upgrade
 

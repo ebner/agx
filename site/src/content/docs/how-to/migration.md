@@ -1,4 +1,7 @@
-# Migrating an agent between Hermes and OpenClaw
+---
+title: Migrations
+description: Moving an agent between Hermes and OpenClaw, and the data dir into the VM.
+---
 
 The two agent runtimes are intentionally different (different LLM-glue
 architectures, different skill/plugin systems, different session
@@ -196,14 +199,14 @@ that's the time to invest in the manifest format.
 
 ---
 
-# Migrating the data dir into the VM (`agx vm migrate-data`)
+## Migrating the data dir into the VM (`agx vm migrate-data`)
 
 A different kind of migration: same agents, same runtime, but the agent
 state moves from the host-mounted data dir onto the VM's own disk —
 converting an existing deployment to what `agx vm init
 --data-dir-in-vm` would have set up from scratch.
 
-## When to use it
+### When to use it
 
 The host-mount layout has two structural problems that `agx fix-perms`
 can't permanently fix:
@@ -227,7 +230,7 @@ these on an existing deployment, run:
 agx vm migrate-data          # add --yes for non-interactive
 ```
 
-## What it does
+### What it does
 
 Phased and journaled (op `migrate-data`) — a crashed or failed run
 resumes from the last completed phase by re-running the command:
@@ -267,7 +270,7 @@ contradict the observed config/mount state), discarded with a warning,
 and the migration starts over from scratch — safe, because the host
 source is untouched and every phase is idempotent.
 
-## The verify-before-delete contract
+### The verify-before-delete contract
 
 **The command never deletes, overwrites, or moves anything under the
 host data dir.** It only *reads* it (through the VM mount) and adds
@@ -313,7 +316,7 @@ home — `agx codex login` writes there and syncs into the VM),
 `.env`, `.firecrawl-state.json`, `.memory-state/`, `backups/`,
 `.upgrades/`, `.journal/`, `.agents.lock`.
 
-## Afterwards
+### Afterwards
 
 - Live agent state is **no longer host-visible**, so your host backup
   (duplicity) can't see it directly anymore. Install the export cron —

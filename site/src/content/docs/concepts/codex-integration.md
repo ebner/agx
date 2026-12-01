@@ -1,4 +1,7 @@
-# Codex integration
+---
+title: Codex integration
+description: The two ways a Hermes agent can use OpenAI Codex, how each is authenticated, and OpenClaw's own plugin.
+---
 
 OpenAI's Codex CLI (`codex`, package `@openai/codex`) authenticates against a ChatGPT/Codex subscription via device-code OAuth and stores tokens at `~/.codex/auth.json` by default. This toolkit wires Codex into Hermes and OpenClaw without commingling those credentials with the user's personal `~/.codex/`.
 
@@ -25,7 +28,7 @@ Device-code flow: it prints a URL + code; open the URL on **any** browser that i
 
 ### Path 2 — Codex CLI as a Hermes skill (currently refused)
 
-**`agx codex skill-enable` currently refuses.** It installs Codex into Hermes' docker sandbox (`terminal.backend: docker`), and that sandbox doesn't work under agx. Agent containers get no Docker socket (it would hand the agent the whole daemon), and even with one, Hermes passes container-side paths as bind sources the VM's daemon can't resolve; see the [threat model](threat-model.md#1-no-docker-socket-in-agent-containers). `skill-disable` still restores the sandbox image of an earlier enable (it leaves `terminal.backend` alone; `agx doctor` says how to switch it back to `local`). The implementation stays in `codex.py` behind `SANDBOX_SUPPORTED`; the rest of this section describes what it does.
+**`agx codex skill-enable` currently refuses.** It installs Codex into Hermes' docker sandbox (`terminal.backend: docker`), and that sandbox doesn't work under agx. Agent containers get no Docker socket (it would hand the agent the whole daemon), and even with one, Hermes passes container-side paths as bind sources the VM's daemon can't resolve; see the [threat model](/agx/concepts/threat-model/#1-no-docker-socket-in-agent-containers). `skill-disable` still restores the sandbox image of an earlier enable (it leaves `terminal.backend` alone; `agx doctor` says how to switch it back to `local`). The implementation stays in `codex.py` behind `SANDBOX_SUPPORTED`; the rest of this section describes what it does.
 
 The Hermes skill itself doesn't need the sandbox: it runs the `codex` CLI through the terminal tool on whatever backend is configured, so with the default `local` backend it needs `codex` installed in the agent's container and logged in there. agx doesn't set that up, and it is untested.
 

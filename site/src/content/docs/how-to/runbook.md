@@ -1,4 +1,7 @@
-# Runbook
+---
+title: Runbook
+description: Day-to-day operations.
+---
 
 ## First-time setup
 
@@ -587,7 +590,7 @@ agx mount add coder --host ~/projects/x --container /workspace/x --restart
 - **Read-only** unless `--rw`. The AGENTS.md threat model is explicit: a prompt-injected agent can be persuaded into destructive ops on any writable mount.
 - **No credentials, no agx state.** `add` refuses a folder that is, is inside, or contains `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.docker`, `~/.codex`, `~/.claude`, `~/.netrc`, `~/.password-store`, keyrings, `~/.config/{agx,gcloud,gh}`, browser profiles, the data dir or the `agx access` view root — so `~` and `/` too. Symlinks are resolved first. Read-only doesn't help here: it protects a file from changes, not the secret in it from use.
 - **`--rw` on a git checkout warns.** An agent that can write `.git/hooks` or `.git/config` (`core.hooksPath`, `core.fsmonitor`, aliases) gets code run as you the next time you use git in that folder on the host. Prefer read-only, or check `git config --local --list` and `.git/hooks` before using git there.
-- **`--target`** defaults per agent type: **Hermes → `both`** (runtime container + Hermes sandbox via `terminal.docker_volumes`; the sandbox half has no effect under agx, see the [threat model](threat-model.md#1-no-docker-socket-in-agent-containers)), **OpenClaw → `runtime`** (sandbox is Hermes-only).
+- **`--target`** defaults per agent type: **Hermes → `both`** (runtime container + Hermes sandbox via `terminal.docker_volumes`; the sandbox half has no effect under agx, see the [threat model](/agx/concepts/threat-model/#1-no-docker-socket-in-agent-containers)), **OpenClaw → `runtime`** (sandbox is Hermes-only).
 - **Per-agent isolation.** On the VM backends each agent gets its own VM-side mount target at `/home/ubuntu/host-extras/<agent>/<hash>-<basename>` — no cross-agent sharing. Two agents wanting the same host folder both run `agx mount add`. On `bare_metal` the bind source is the host folder itself.
 
 ### What lives where
@@ -735,7 +738,7 @@ multipass NAT gateway (`multipass info <vm>` shows it; typically
 
 ## Codex skill (Hermes only)
 
-**`skill-enable` currently refuses.** It installs Codex into Hermes' docker sandbox (`terminal.backend: docker`), which doesn't work under agx ([threat model](threat-model.md#1-no-docker-socket-in-agent-containers)). `skill-disable` still restores the sandbox image of an earlier enable (it leaves `terminal.backend` alone; `agx doctor` says how to switch it back to `local`). What enabling does once the sandbox works:
+**`skill-enable` currently refuses.** It installs Codex into Hermes' docker sandbox (`terminal.backend: docker`), which doesn't work under agx ([threat model](/agx/concepts/threat-model/#1-no-docker-socket-in-agent-containers)). `skill-disable` still restores the sandbox image of an earlier enable (it leaves `terminal.backend` alone; `agx doctor` says how to switch it back to `local`). What enabling does once the sandbox works:
 
 ```bash
 agx codex skill-enable coder    # build sandbox image with Codex baked in
@@ -759,7 +762,7 @@ Symptom of a dead credential: the agent answers *"Provider authentication failed
 - **Keep answering:** `fallback_providers` in the agent's `config.yaml` (a cheap OpenRouter model; Hermes fails over immediately on 401/403).
 - **Hear about it within 15 min:** `agx doctor-cron install --mail you@example.org` (below).
 - **Re-auth from anywhere:** the device-code URL works from a phone browser; with `agx tailscale up` + an SSH app you can run the `hermes auth add` line from the phone too.
-- **Never** use `agx codex login` "for the agent": that login only feeds the Codex sandbox skill. The agent's provider credential is a separate login owned by Hermes (see [codex-integration](codex-integration.md)).
+- **Never** use `agx codex login` "for the agent": that login only feeds the Codex sandbox skill. The agent's provider credential is a separate login owned by Hermes (see [codex-integration](/agx/concepts/codex-integration/)).
 
 ## doctor-cron
 
@@ -833,7 +836,7 @@ agx export-cron uninstall
 
 ### Picking a schedule for SQLite-heavy use
 
-Hermes' kanban/sessions/insights databases use SQLite WAL. In `--data-dir-in-vm` mode they live on the VM's ext4 disk and work normally (WAL doesn't function over the host shared-FS share — see [architecture.md](architecture.md) for the why). The trade-off is that those files are not directly host-visible — your only host-side view of recent agent state is the most recent `agx export` archive.
+Hermes' kanban/sessions/insights databases use SQLite WAL. In `--data-dir-in-vm` mode they live on the VM's ext4 disk and work normally (WAL doesn't function over the host shared-FS share — see [architecture.md](/agx/concepts/architecture/) for the why). The trade-off is that those files are not directly host-visible — your only host-side view of recent agent state is the most recent `agx export` archive.
 
 A reasonable cadence:
 
@@ -1362,6 +1365,6 @@ This layout is not covered by the test suite.
 | `agx doctor` reports `user_docker_service=fail` | systemd-user died (lingering disabled, OOM, …) | `agx vm shell` then `loginctl enable-linger ubuntu && systemctl --user start docker.service`. |
 | `agx doctor` reports `<agent>.docker_socket=warn` ("unused Docker socket mount") | The agent was created before 2026-11, when every Hermes container got the Docker socket | `agx reseat <agent>` removes it. |
 | `agx doctor` reports `<agent>.docker_socket=fail` ("terminal.backend is 'docker'") | Hermes' docker sandbox doesn't work under agx, so the agent's terminal tools fail | Set `terminal.backend: local` with `agx edit <agent> config.yaml`, then `agx restart <agent>`. |
-| `agx codex skill-enable` says it is disabled | It installs Codex into Hermes' docker sandbox, which doesn't work under agx | Expected; see the [threat model](threat-model.md#1-no-docker-socket-in-agent-containers). |
+| `agx codex skill-enable` says it is disabled | It installs Codex into Hermes' docker sandbox, which doesn't work under agx | Expected; see the [threat model](/agx/concepts/threat-model/#1-no-docker-socket-in-agent-containers). |
 | `agx create` refuses with "data directory already exists" | Previous run was interrupted, dir is on disk | `agx create coder --type hermes --reuse-data` if you intend to attach, or `rm -rf <data-dir>/coder` then re-create. |
 | Mount on host has files owned by root or unknown UID | host UID/GID mapping wrong | `agx vm stop && agx vm start` — the start step verifies and remounts with `-u`/`-g` derived from the current host user. |

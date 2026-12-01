@@ -1,4 +1,7 @@
-# Architecture
+---
+title: Architecture
+description: How the agx CLI, the VM backends, the data dir and the agent containers fit together.
+---
 
 ```
 ┌──────────────────────────────── host ─────────────────────────────────┐
@@ -62,9 +65,9 @@ plus the dispatcher, never to `mp.py` alone.
 | Layer | Trust | Notes |
 |---|---|---|
 | Host | Trusted | Runs the CLI, owns the data-dir, runs duplicity. |
-| VM (multipass / libvirt backends) | Semi-trusted | Outer sandbox. Break-out from a container ends here. **Absent on `bare_metal`** — the host becomes the boundary (see [threat-model.md](threat-model.md)). |
+| VM (multipass / libvirt backends) | Semi-trusted | Outer sandbox. Break-out from a container ends here. **Absent on `bare_metal`** — the host becomes the boundary (see [threat-model.md](/agx/concepts/threat-model/)). |
 | Rootless Docker daemon | User-scoped | Runs as VM's `ubuntu` (the host user on bare-metal), never root. |
-| Per-agent container | Untrusted | Executes LLM-generated commands. Gets no Docker socket, so Hermes' docker sandbox isn't available ([threat model](threat-model.md#1-no-docker-socket-in-agent-containers)). |
+| Per-agent container | Untrusted | Executes LLM-generated commands. Gets no Docker socket, so Hermes' docker sandbox isn't available ([threat model](/agx/concepts/threat-model/#1-no-docker-socket-in-agent-containers)). |
 
 ## Data flow
 
@@ -131,4 +134,4 @@ The cost is 9p/virtiofs mount overhead for SQLite-heavy workloads. The opt-out i
 | `permissions.py` | POSIX-ACL helpers for `agx mount add` (host folders the user owns): subuid math, setfacl argv builders, ACL-support probe — plus `run_with_sudo`, the printed-and-confirmed host sudo runner. Not used on agent data dirs. |
 | `fixperms_cmd.py` | `agx fix-perms <agent>`: stops, force-removes, recreates the container so the entrypoint runs fresh, then chowns `/opt/data` to the resulting hermes uid and chmods it 755 so the toolkit's `agx exec` (uid 1000) can traverse. Remediation for the recurring "files at uid 10000, EACCES" bug. Also owns `chown_hermes_install_paths` for image-baked paths. |
 | `firecrawl_cmd.py` | Self-hosted Firecrawl stack (5 containers, project-level). `up/down/status/destroy/logs`. Resolves upstream floating tags to `@sha256:…` digests on first run, writes to `<data-dir>/.firecrawl-state.json`, health-probes the api before reporting success. Agents get `FIRECRAWL_API_KEY`/`FIRECRAWL_API_URL` through compose env interpolation; `up` names agents whose container predates the settings. |
-| `conversations_cmd.py` | `agx conversations {status,export}` — read-only session stats from Hermes' `/opt/data/state.db` + Markdown transcript export (see [migration.md](migration.md)). |
+| `conversations_cmd.py` | `agx conversations {status,export}` — read-only session stats from Hermes' `/opt/data/state.db` + Markdown transcript export (see [migration.md](/agx/how-to/migration/)). |

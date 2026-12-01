@@ -1,4 +1,7 @@
-# Threat model
+---
+title: Threat model
+description: What agx defends against, its trust boundaries per backend, and the known exposure surfaces.
+---
 
 ## What we're defending against
 
@@ -72,7 +75,7 @@ Hermes' docker sandbox (`terminal.backend: docker`) therefore doesn't work under
 
 ### 3. Codex auth mount
 
-`<data-dir>/.codex/auth.json` would be mounted, only when `agx codex skill-enable` is invoked, into the Hermes nested sandbox at `/codex:ro`; that command currently refuses, because the sandbox doesn't work under agx (§1). It is **not** mounted into the Hermes runtime container any more (the `/home/hermes/.codex` "import bridge" was retired 2026-09); a Hermes agent's `openai-codex` LLM-provider credential is created in-container via `hermes auth add` and lives in the agent's own `/opt/data/auth.json`, so a compromised agent holds only its own chain. The derived sandbox image bakes in `ENV CODEX_HOME=/codex`, so the Codex CLI reads auth from there regardless of which user the sandbox image runs as (root, `pn`, `node`, …) — see [codex-integration.md](codex-integration.md).
+`<data-dir>/.codex/auth.json` would be mounted, only when `agx codex skill-enable` is invoked, into the Hermes nested sandbox at `/codex:ro`; that command currently refuses, because the sandbox doesn't work under agx (§1). It is **not** mounted into the Hermes runtime container any more (the `/home/hermes/.codex` "import bridge" was retired 2026-09); a Hermes agent's `openai-codex` LLM-provider credential is created in-container via `hermes auth add` and lives in the agent's own `/opt/data/auth.json`, so a compromised agent holds only its own chain. The derived sandbox image bakes in `ENV CODEX_HOME=/codex`, so the Codex CLI reads auth from there regardless of which user the sandbox image runs as (root, `pn`, `node`, …) — see [codex-integration.md](/agx/concepts/codex-integration/).
 
 **Mitigations:**
 

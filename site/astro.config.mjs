@@ -49,11 +49,11 @@ export default defineConfig({
       editLink: { baseUrl: `${REPO}/edit/main/site/` },
       customCss: ['./src/styles/custom.css'],
       sidebar: [
-        { label: 'Get started', autogenerate: { directory: 'get-started' } },
-        { label: 'Recommended setups', autogenerate: { directory: 'setups' } },
-        { label: 'How-to guides', autogenerate: { directory: 'how-to' } },
-        { label: 'Concepts', autogenerate: { directory: 'concepts' } },
-        { label: 'Reference', autogenerate: { directory: 'reference' } },
+        { label: 'Get started', items: [{ autogenerate: { directory: 'get-started' } }] },
+        { label: 'Recommended setups', items: [{ autogenerate: { directory: 'setups' } }] },
+        { label: 'How-to guides', items: [{ autogenerate: { directory: 'how-to' } }] },
+        { label: 'Concepts', items: [{ autogenerate: { directory: 'concepts' } }] },
+        { label: 'Reference', items: [{ autogenerate: { directory: 'reference' } }] },
         {
           label: 'Project',
           items: [
