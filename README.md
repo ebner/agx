@@ -21,7 +21,7 @@ The CLI runs on your host and drives one VM, the outer trust boundary. Inside it
 - **No Docker socket in agents.** No agent container gets the Docker socket, which would hand it the whole daemon and every other agent's data.
 - **Pinned images, upgrades that roll back.** Exact image tags, never `:latest`. `agx upgrade` snapshots the agent's data (and the VM) first, runs the health checks, and rolls back on failure.
 - **Health checks that mail you.** `agx doctor` checks the VM, the mount, Docker and each agent; `agx doctor-cron` mails you when a check turns red, and when upstream ships a release.
-- **Your backup, your disk.** All agent state lives in one host directory your backup (borg, restic, duplicity) already covers; `agx export-cron` adds clean per-agent archives.
+- **Your backup, your disk.** By default all agent state lives in one host directory your backup (borg, restic, duplicity) already covers, and `agx export-cron` adds clean per-agent archives. With `--data-dir-in-vm` the live state is on the VM's disk instead, so scheduled `agx export-cron` archives are what your backup must capture.
 
 ## Quickstart
 

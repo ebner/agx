@@ -30,15 +30,18 @@ Tailscale runs as a system service in the VM, not as a container. Ports the tool
 ## Publish the web UI on the tailnet
 
 Hermes' browser UI (the gateway Webapp) is off by default. [The web UI](/agx/how-to/web-ui/) walks
-through turning it on; for tailnet access, publish its port in `docker-compose.override.yml`
-without the `127.0.0.1` prefix:
+through turning it on; for tailnet access, publish its port in `docker-compose.override.yml` on the VM's **Tailscale
+address** (`agx vm shell`, then `tailscale ip -4`), not on every interface:
 
 ```yaml
 services:
   hermes-coder:
     ports:
-      - "9119:9119"   # reachable over Tailscale; "127.0.0.1:9119:9119" keeps it VM-only
+      - "100.101.102.103:9119:9119"   # the VM's Tailscale IPv4; "127.0.0.1:9119:9119" keeps it VM-only
 ```
+
+A bare `"9119:9119"` would publish on every VM interface, including one reachable from your LAN,
+where Tailscale's ACLs don't apply.
 
 Any listener outside loopback must require sign-in. Hermes refuses to serve one without a sign-in
 provider, and `agx doctor` checks the live listeners (`coder.web_access`). `agx tailscale status`

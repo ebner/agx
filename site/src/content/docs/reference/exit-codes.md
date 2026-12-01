@@ -18,8 +18,10 @@ Exit codes are part of the CLI's contract, so scripts and cron jobs can rely on 
 ## Machine-readable output
 
 Every command accepts the global `--json` flag (before the subcommand: `agx --json list`) and then
-prints exactly one JSON document on stdout; progress messages and warnings go to stderr. Errors are
-JSON too, with an `error` message and its `kind`. `--yes` skips confirmation prompts, which every
+prints one JSON document on stdout; progress messages and warnings go to stderr. Errors are
+JSON too, with an `error` message and its `kind`. Two exceptions: `agx exec` passes the command's
+own stdout and exit code through unwrapped, and a failing `agx doctor` prints its checks array and
+then an error document (exit `3`), so read stdout as a stream of documents there. `--yes` skips confirmation prompts, which every
 destructive command has.
 
 `agx doctor-cron` relies on this: a red doctor does not make its cron line exit non-zero, only a

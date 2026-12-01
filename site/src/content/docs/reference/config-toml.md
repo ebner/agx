@@ -59,6 +59,7 @@ Captured by `vm init` from the VM bootstrap; don't edit.
 | `openclaw_base_port` | `18789` | Same for OpenClaw agents. |
 | `hermes_mem_limit` | `"2g"` | Memory limit of a Hermes container. |
 | `hermes_cpus` | `1.5` | CPU limit of a Hermes container. |
+| `agent_pids_limit` | `4096` | Process/thread cap (`pids_limit`) of every agent container, Hermes and OpenClaw. Existing agents pick up a change with `agx reseat <name>`. |
 
 ## `[ollama]`
 

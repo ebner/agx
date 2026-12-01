@@ -8,7 +8,7 @@ sidebar:
 `agx doctor [name]` runs every check below and prints one line per check with its status: `ok`,
 `warn` or `fail`. With a name, the per-agent checks run for that agent only. It exits 0 when
 nothing failed and 3 when any check failed (warnings don't change the exit code); `agx --json doctor`
-returns the same results as one JSON document. To run it on a schedule and get mail when the result
+returns the same results as one JSON document (when a check fails, an error document follows it and the exit code is `3`). To run it on a schedule and get mail when the result
 changes, see [Health checks and alerts](/agx/how-to/doctor-cron/).
 
 Per-agent checks are named after the agent, for example `coder.version`. Checks for opt-in features
