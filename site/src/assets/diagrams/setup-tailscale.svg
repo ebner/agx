@@ -43,7 +43,7 @@
   <rect class="agx-agent" x="536" y="124" width="312" height="92" rx="8"/>
   <text class="agx-n" x="552" y="150">hermes-coder</text>
   <text class="agx-s" x="552" y="171">Webapp on 9119, sign-in required</text>
-  <text class="agx-s" x="552" y="190">published "9119:9119" in the override</text>
+  <text class="agx-s" x="552" y="190">published on the Tailscale IP only</text>
   <rect class="agx-box" x="536" y="232" width="312" height="66" rx="8"/>
   <text class="agx-n" x="552" y="258">other agent ports</text>
   <text class="agx-s" x="552" y="279">127.0.0.1 only: not on the tailnet</text>

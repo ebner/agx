@@ -25,7 +25,7 @@ agx tailscale down                      # leave the tailnet (tailscaled stays in
 agx tailscale upgrade                   # upgrade the tailscale package in the VM
 ```
 
-Tailscale runs as a system service in the VM, not as a container. Ports the toolkit publishes are bound to `127.0.0.1` and stay private; to expose one on the tailnet, publish it without that prefix in `docker-compose.override.yml` (for example `9119:9119` for the Hermes Webapp or dashboard, which then requires sign-in).
+Tailscale runs as a system service in the VM, not as a container. Ports the toolkit publishes are bound to `127.0.0.1` and stay private; to expose one on the tailnet, publish it on the VM's Tailscale address in `docker-compose.override.yml` (for example `100.101.102.103:9119:9119` for the Hermes Webapp or dashboard, which then requires sign-in; see below).
 
 ## Publish the web UI on the tailnet
 

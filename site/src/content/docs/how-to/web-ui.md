@@ -14,7 +14,8 @@ Hermes' browser UI runs inside the agent's container. Since Hermes v0.23.4 the g
 #      services:
 #        hermes-coder:
 #          ports:
-#            - "127.0.0.1:9119:9119"   # VM only; use "9119:9119" to reach it over Tailscale
+#            - "127.0.0.1:9119:9119"   # VM only; for Tailscale bind the VM's Tailscale IP instead,
+#                                      # e.g. "100.101.102.103:9119:9119" (see Remote access via Tailscale)
 # 2. Point the gateway's Webapp at it:
 agx exec coder -- hermes config set webapp.enabled true
 agx exec coder -- hermes config set webapp.host 0.0.0.0
