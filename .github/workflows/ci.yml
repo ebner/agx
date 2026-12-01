@@ -60,3 +60,39 @@ jobs:
 
       - name: Verify CLI entry point
         run: uv run --no-sync agx --version && uv run --no-sync agx --help
+
+  # The docs site (site/): type/frontmatter check and a full build, which
+  # fails on any broken internal link or #anchor. Runs on every change so
+  # it can be a required check (the site renders README-adjacent content,
+  # the changelog and the generated CLI reference).
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: site/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: site/.nvmrc
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+
+      - name: Install (locked)
+        run: pnpm --dir site install --frozen-lockfile
+
+      - name: Check (astro check)
+        run: pnpm --dir site check
+
+      - name: Build (fails on broken internal links)
+        run: pnpm --dir site build
+
+      - name: Check site URLs used outside the site
+        run: python3 scripts/check_site_urls.py

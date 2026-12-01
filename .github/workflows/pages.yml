@@ -1,0 +1,81 @@
+name: Docs site
+
+# Publishes https://ebner.github.io/agx/ from site/. Every release tag
+# deploys; a manual run redeploys the newest release tag, or the ref you
+# name (for a one-off publish between releases).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Tag or branch to build (empty: the newest v* tag)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# One deployment at a time; a queued one waits instead of cancelling a
+# deployment that is already running.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the newest release tag
+        if: github.event_name == 'workflow_dispatch' && inputs.ref == ''
+        run: |
+          tag="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+          test -n "$tag"
+          git checkout --quiet "$tag"
+          echo "Building $tag"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: site/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: site/.nvmrc
+
+      - name: Install (locked)
+        run: pnpm --dir site install --frozen-lockfile
+
+      - name: Build (fails on broken internal links)
+        run: pnpm --dir site build
+
+      - name: Check site URLs used outside the site
+        run: python3 scripts/check_site_urls.py
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

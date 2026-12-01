@@ -23,3 +23,16 @@ updates:
         update-types: [minor, patch]
     cooldown:
       default-days: 7
+
+  # The docs site's npm dependencies (site/pnpm-lock.yaml, exact pins).
+  # Starlight and Astro are pre-1.0 / fast-moving: review each PR by its
+  # CI site build, which fails on broken links.
+  - package-ecosystem: npm
+    directory: "/site"
+    schedule:
+      interval: monthly
+    groups:
+      site-minor-and-patch:
+        update-types: [minor, patch]
+    cooldown:
+      default-days: 7
