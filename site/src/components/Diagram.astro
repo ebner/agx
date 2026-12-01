@@ -1,0 +1,23 @@
+---
+// Inlines one of the hand-authored SVGs in src/assets/diagrams/. Inline (not
+// <img>) so the SVG's own stylesheet follows the site's light/dark toggle;
+// as a standalone file (README, GitHub) it follows prefers-color-scheme.
+interface Props {
+  name: string;
+  caption?: string;
+}
+
+const { name, caption } = Astro.props;
+const svgs = import.meta.glob<string>('../assets/diagrams/*.svg', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+});
+const svg = svgs[`../assets/diagrams/${name}.svg`];
+if (!svg) throw new Error(`Unknown diagram: ${name}`);
+---
+
+<figure class="agx-figure">
+  <Fragment set:html={svg} />
+  {caption && <figcaption>{caption}</figcaption>}
+</figure>

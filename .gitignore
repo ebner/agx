@@ -35,3 +35,10 @@ CLAUDE.local.md
 .env
 *.tar.zst
 .staging/
+
+# Docs site (site/): dependencies, build output, generated pages
+site/node_modules/
+site/dist/
+site/.astro/
+site/src/content/docs/changelog.md
+.playwright-mcp/

@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="agx-diagram" viewBox="0 0 1000 600" width="1000" height="600" role="img" aria-labelledby="agx-hero-title agx-hero-desc">
+  <title id="agx-hero-title">agx architecture</title>
+  <desc id="agx-hero-desc">The agx CLI runs on your host and drives one VM, the outer trust boundary. Inside the VM, rootless Docker runs one container per agent, the inner trust boundary, plus optional sibling services: self-hosted Firecrawl and local inference. The host data directory is mounted into the VM and holds all agent state, so the host backup covers it. Agents reach LLM APIs and chat platforms outbound; an optional tailscaled service puts the VM on your tailnet.</desc>
+  <style>
+    .agx-diagram { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#c9d1d9; --card:#f6f8fa; --accent:#0f766e; --accent-soft:#e3f4f1; }
+    @media (prefers-color-scheme: dark) { .agx-diagram { --bg:#17181c; --fg:#e6edf3; --muted:#9ba5b0; --line:#3d444d; --card:#22252b; --accent:#2dd4bf; --accent-soft:#12302c; } }
+    :root[data-theme='light'] .agx-diagram { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#c9d1d9; --card:#f6f8fa; --accent:#0f766e; --accent-soft:#e3f4f1; }
+    :root[data-theme='dark'] .agx-diagram { --bg:#17181c; --fg:#e6edf3; --muted:#9ba5b0; --line:#3d444d; --card:#22252b; --accent:#2dd4bf; --accent-soft:#12302c; }
+    .agx-diagram text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--fg); }
+    .agx-diagram .agx-bg { fill: var(--bg); }
+    .agx-diagram .agx-zone { fill: none; stroke: var(--line); stroke-width: 1.5; }
+    .agx-diagram .agx-boundary { fill: var(--accent-soft); fill-opacity: 0.45; stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: 9 6; }
+    .agx-diagram .agx-inner { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+    .agx-diagram .agx-box { fill: var(--card); stroke: var(--line); stroke-width: 1.2; }
+    .agx-diagram .agx-agent { fill: var(--bg); stroke: var(--accent); stroke-width: 2; }
+    .agx-diagram .agx-opt { fill: var(--card); stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 5 4; }
+    .agx-diagram .agx-h { font-size: 15px; font-weight: 650; }
+    .agx-diagram .agx-n { font-size: 13.5px; font-weight: 600; }
+    .agx-diagram .agx-s { font-size: 12px; fill: var(--muted); }
+    .agx-diagram .agx-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; fill: var(--muted); }
+    .agx-diagram .agx-label { font-size: 12px; font-weight: 600; fill: var(--accent); }
+    .agx-diagram .agx-arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+    .agx-diagram .agx-arrowhead { fill: var(--muted); }
+  </style>
+  <defs>
+    <marker id="agx-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="agx-arrowhead" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+  </defs>
+
+  <rect class="agx-bg" x="0" y="0" width="1000" height="600"/>
+
+  <!-- Host -->
+  <rect class="agx-zone" x="16" y="16" width="768" height="568" rx="12"/>
+  <text class="agx-h" x="36" y="44">Your host</text>
+  <text class="agx-s" x="36" y="62">Linux or macOS, trusted</text>
+
+  <rect class="agx-box" x="36" y="92" width="210" height="68" rx="8"/>
+  <text class="agx-n" x="52" y="119">agx CLI</text>
+  <text class="agx-s" x="52" y="140">drives the VM (ssh or multipass)</text>
+
+  <rect class="agx-box" x="36" y="208" width="210" height="160" rx="8"/>
+  <text class="agx-n" x="52" y="235">&lt;data-dir&gt;</text>
+  <text class="agx-mono" x="52" y="259">docker-compose.yml</text>
+  <text class="agx-mono" x="52" y="279">coder/.data/</text>
+  <text class="agx-mono" x="52" y="299">personal/.openclaw/</text>
+  <text class="agx-mono" x="52" y="319">backups/</text>
+  <text class="agx-s" x="52" y="350">all agent state lives here</text>
+
+  <rect class="agx-box" x="36" y="440" width="210" height="68" rx="8"/>
+  <text class="agx-n" x="52" y="467">Your host backup</text>
+  <text class="agx-s" x="52" y="488">borg, restic, duplicity, …</text>
+  <path class="agx-arrow" d="M141,368 V436" marker-end="url(#agx-arrow)"/>
+
+  <!-- VM: outer trust boundary -->
+  <rect class="agx-boundary" x="286" y="80" width="478" height="488" rx="12"/>
+  <text class="agx-label" x="306" y="106">VM · OUTER TRUST BOUNDARY</text>
+  <text class="agx-s" x="306" y="124">libvirt (Linux default) or Multipass (macOS default)</text>
+
+  <path class="agx-arrow" d="M246,126 H282" marker-end="url(#agx-arrow)"/>
+
+  <rect class="agx-box" x="306" y="138" width="438" height="36" rx="6"/>
+  <text class="agx-mono" x="320" y="161">/home/ubuntu/agents</text>
+  <text class="agx-s" x="478" y="161">the mounted &lt;data-dir&gt;</text>
+  <path class="agx-arrow" d="M250,260 H266 V156 H302" marker-start="url(#agx-arrow)" marker-end="url(#agx-arrow)"/>
+
+  <!-- Rootless Docker -->
+  <rect class="agx-inner" x="306" y="190" width="438" height="284" rx="10"/>
+  <text class="agx-n" x="322" y="214">Rootless Docker</text>
+  <text class="agx-s" x="444" y="214">runs as an unprivileged user</text>
+
+  <rect class="agx-agent" x="320" y="230" width="130" height="92" rx="8"/>
+  <text class="agx-n" x="334" y="256">hermes-coder</text>
+  <text class="agx-s" x="334" y="278">Hermes Agent</text>
+  <text class="agx-s" x="334" y="298">no Docker socket</text>
+
+  <rect class="agx-agent" x="460" y="230" width="130" height="92" rx="8"/>
+  <text class="agx-n" x="474" y="256">hermes-coder2</text>
+  <text class="agx-s" x="474" y="278">Hermes Agent</text>
+  <text class="agx-s" x="474" y="298">no Docker socket</text>
+
+  <rect class="agx-agent" x="600" y="230" width="130" height="92" rx="8"/>
+  <text class="agx-n" x="614" y="256">openclaw-</text>
+  <text class="agx-n" x="614" y="273">personal</text>
+  <text class="agx-s" x="614" y="298">OpenClaw</text>
+
+  <text class="agx-label" x="320" y="346">ONE CONTAINER PER AGENT · INNER BOUNDARY</text>
+
+  <rect class="agx-opt" x="320" y="364" width="200" height="92" rx="8"/>
+  <text class="agx-n" x="336" y="390">Firecrawl</text>
+  <text class="agx-s" x="336" y="411">self-hosted web search</text>
+  <text class="agx-s" x="336" y="430">and scraping (opt-in)</text>
+
+  <rect class="agx-opt" x="530" y="364" width="200" height="92" rx="8"/>
+  <text class="agx-n" x="546" y="390">Local inference</text>
+  <text class="agx-s" x="546" y="411">Ollama, llama.cpp</text>
+  <text class="agx-s" x="546" y="430">(opt-in)</text>
+
+  <rect class="agx-opt" x="306" y="490" width="236" height="62" rx="8"/>
+  <text class="agx-n" x="322" y="516">tailscaled (opt-in)</text>
+  <text class="agx-s" x="322" y="537">systemd service in the VM</text>
+
+  <!-- Outside the host -->
+  <rect class="agx-box" x="808" y="232" width="176" height="92" rx="8"/>
+  <text class="agx-n" x="824" y="258">Internet</text>
+  <text class="agx-s" x="824" y="280">LLM APIs and</text>
+  <text class="agx-s" x="824" y="298">chat platforms</text>
+  <path class="agx-arrow" d="M730,276 H804" marker-end="url(#agx-arrow)"/>
+
+  <rect class="agx-box" x="808" y="490" width="176" height="62" rx="8"/>
+  <text class="agx-n" x="824" y="516">Your devices</text>
+  <text class="agx-s" x="824" y="537">on the tailnet</text>
+  <path class="agx-arrow" d="M804,521 H546" marker-end="url(#agx-arrow)"/>
+</svg>
