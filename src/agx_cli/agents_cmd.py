@@ -524,7 +524,9 @@ def _add_service_to_compose(
         _ensure_hermes_image_pulled(cfg, tag)
         fragment = compose.hermes_service_fragment(name=name, cfg=cfg, port=port, image_tag=tag)
     else:
-        fragment = compose.openclaw_service_fragment(name=name, port=port, image_tag=tag)
+        fragment = compose.openclaw_service_fragment(
+            name=name, port=port, image_tag=tag, pids_limit=cfg.defaults.agent_pids_limit
+        )
     compose.add_service(doc, svc, fragment)
     compose.write_compose_atomically(cfg, doc)
 
@@ -1010,7 +1012,9 @@ def reseat(
                 name=name, cfg=cfg, port=port, image_tag=tag
             )
         else:
-            new_fragment = compose.openclaw_service_fragment(name=name, port=port, image_tag=tag)
+            new_fragment = compose.openclaw_service_fragment(
+                name=name, port=port, image_tag=tag, pids_limit=cfg.defaults.agent_pids_limit
+            )
 
         # Every Hermes fragment used to mount the Docker socket at its VM
         # path; the stock fragment no longer does, so without this the

@@ -8,6 +8,7 @@ uniformly. The flags live on the click root context and are read via
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -88,6 +89,36 @@ def progress(message: str) -> None:
         click.echo(json.dumps({"progress": message}, sort_keys=True), err=True)
     else:
         click.echo(message, err=True)
+
+
+# Terminal control sequences in AGENT-WRITTEN text (container logs,
+# session titles, transcripts) are an attack surface on the host user's
+# terminal: OSC 52 writes the clipboard, OSC 8 disguises links, title/
+# query sequences can inject input on some emulators, CR/cursor moves can
+# hide lines. The agent may be acting on a prompt injection, so its output
+# is untrusted. SGR (colours/bold) is kept — logs use it and it can't do
+# anything beyond styling; everything else ESC-introduced, C1 controls
+# (8-bit CSI/OSC) and C0 controls other than TAB/LF are dropped.
+# One pass, so a kept SGR's ESC isn't stripped again as a bare control.
+_UNSAFE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI (SGR is kept by the replacer)
+    # OSC / DCS / SOS / PM / APC. Bounded at a newline: an unterminated
+    # one must not swallow the following lines (records, messages).
+    r"|\x1b[\]PX^_][^\x07\x1b\n]*(?:\x07|\x1b\\)?"
+    r"|\x1b[ -/]*[0-~]?"  # other escapes (charset, keypad, lone ESC)
+    r"|[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f-\x9f]"  # other C0 (incl. CR), DEL, C1
+)
+_SGR = re.compile(r"\x1b\[[0-9;:]*m")
+
+
+def sanitize_terminal(text: str, *, keep_sgr: bool = True) -> str:
+    """Strip terminal control sequences from untrusted text, keeping
+    TAB/LF and (by default) SGR styling."""
+
+    def _repl(m: re.Match[str]) -> str:
+        return m.group(0) if keep_sgr and _SGR.fullmatch(m.group(0)) else ""
+
+    return _UNSAFE.sub(_repl, text)
 
 
 def echo_human(line: str) -> None:

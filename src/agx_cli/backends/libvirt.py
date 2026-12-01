@@ -40,11 +40,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
 from agx_cli import ui
-from agx_cli.backends import MpResult
+from agx_cli.backends import MpResult, exit_with_client, stream_lines
 from agx_cli.errors import RuntimeFailure, UserError
 
 
@@ -453,6 +454,17 @@ def exec_in_vm_interactive(vm: str, *cmd: str) -> int:
     except FileNotFoundError as e:
         raise RuntimeFailure(f"command not found: {argv[0]} ({e})") from e
     return result.returncode
+
+
+def exec_in_vm_stream(vm: str, *cmd: str, on_line: Callable[[str], None]) -> int:
+    """Run ``cmd`` in the VM over ssh (no TTY), streaming output lines to
+    ``on_line``. Same quoting as :func:`exec_in_vm_interactive`."""
+    import shlex
+
+    _require_linux_host()
+    ip = _vm_ip(vm)
+    quoted = [shlex.quote(c) for c in exit_with_client(cmd)]
+    return stream_lines([SSH, *_ssh_opts(), f"ubuntu@{ip}", "--", *quoted], on_line)
 
 
 def transfer_to_vm(host_path: Path, vm: str, vm_path: str) -> MpResult:

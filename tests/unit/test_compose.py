@@ -769,3 +769,15 @@ def test_await_vm_view_noop_on_bare_metal_and_data_dir_in_vm(cfg, mocker) -> Non
     cfg.paths.data_dir_in_vm = True
     compose._await_vm_view_impl(cfg, target)
     run.assert_not_called()
+
+
+def test_agent_fragments_cap_processes(cfg: AgentsConfig) -> None:
+    """Both agent types get a pids cap so one runaway agent can't exhaust
+    the VM's pid space for the others; the Hermes value is configurable."""
+    assert (
+        openclaw_service_fragment(name="personal", port=18789, image_tag="0.1.0")["pids_limit"]
+        == DefaultsConfig().agent_pids_limit
+    )
+    cfg.defaults.agent_pids_limit = 1024
+    s = hermes_service_fragment(name="coder", cfg=cfg, port=8642, image_tag="v1.0.0")
+    assert s["pids_limit"] == 1024

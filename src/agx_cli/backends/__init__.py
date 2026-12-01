@@ -31,11 +31,74 @@ Protocol at runtime — that's the type checker's job.
 
 from __future__ import annotations
 
+import subprocess
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Protocol
 
 from agx_cli.errors import RuntimeFailure
+
+
+def exit_with_client(cmd: tuple[str, ...]) -> list[str]:
+    """Wrap a VM-side command so it dies when the host client goes away.
+
+    Streaming runs without a TTY (so the host can filter the output), and
+    without one neither ssh nor ``multipass exec`` signals the remote side
+    when the client is killed: a ``compose logs -f`` on a quiet container
+    then lingers in the VM forever (seen 2026-12). The wrapper runs the
+    command in the background and kills it once its stdin — a pipe the
+    host keeps open for the stream's lifetime — reaches EOF.
+    """
+    # fd 3: a non-interactive sh gives background jobs /dev/null as stdin
+    # (immediate EOF), so the watchdog reads a dup of the real stdin.
+    script = (
+        'exec 3<&0; "$@" </dev/null & p=$!; '
+        '{ cat <&3 >/dev/null; kill "$p" 2>/dev/null; } >/dev/null 2>&1 & '
+        'exec 3<&-; wait "$p"'
+    )
+    return ["sh", "-c", script, "sh", *cmd]
+
+
+def stream_lines(
+    argv: list[str], on_line: Callable[[str], None], *, env: Mapping[str, str] | None = None
+) -> int:
+    """Run ``argv``, handing each stdout/stderr line (newline stripped) to
+    ``on_line`` as it arrives; return the exit code (130 on Ctrl-C, after
+    terminating the child). The shared body of every backend's
+    ``exec_in_vm_stream`` — for long-running output the caller must
+    filter (``agx logs -f``), where ``exec_in_vm_interactive``'s raw
+    passthrough would hand agent-written escape sequences to the terminal.
+    """
+    try:
+        proc = subprocess.Popen(
+            argv,
+            # Held open (never written) until we exit: the EOF that
+            # exit_with_client's watchdog waits for.
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            env=dict(env) if env is not None else None,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+    except FileNotFoundError as e:
+        raise RuntimeFailure(f"command not found: {argv[0]} ({e})") from e
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            on_line(line.rstrip("\n"))
+        return proc.wait()
+    except KeyboardInterrupt:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        return 130
+
 
 REQUIRED_OK_FIELDS: Final = frozenset(
     {
@@ -141,6 +204,8 @@ class VmBackend(Protocol):
     ) -> MpResult: ...
 
     def exec_in_vm_interactive(self, vm: str, *cmd: str) -> int: ...
+
+    def exec_in_vm_stream(self, vm: str, *cmd: str, on_line: Callable[[str], None]) -> int: ...
 
     def transfer_to_vm(self, host_path: Path, vm: str, vm_path: str) -> MpResult: ...
 

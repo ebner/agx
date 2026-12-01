@@ -50,7 +50,7 @@ from typing import Any, Final
 from ruamel.yaml import YAML
 
 from agx_cli import mp, templates, ui
-from agx_cli.config import AgentsConfig
+from agx_cli.config import AgentsConfig, DefaultsConfig
 from agx_cli.errors import RuntimeFailure, UserError
 
 HERMES_IMAGE_BASE: Final = "nousresearch/hermes-agent"
@@ -639,6 +639,7 @@ def hermes_service_fragment(
         },
         "mem_limit": cfg.defaults.hermes_mem_limit,
         "cpus": cfg.defaults.hermes_cpus,
+        "pids_limit": cfg.defaults.agent_pids_limit,
     }
 
 
@@ -696,6 +697,7 @@ def openclaw_service_fragment(
     name: str,
     port: int,
     image_tag: str,
+    pids_limit: int = DefaultsConfig().agent_pids_limit,
 ) -> dict[str, Any]:
     """Compose service block for an OpenClaw agent.
 
@@ -731,6 +733,8 @@ def openclaw_service_fragment(
         },
         # See hermes_service_fragment for the per-agent .env story.
         "env_file": [f"./{name}/.env"],
+        # See DefaultsConfig.agent_pids_limit.
+        "pids_limit": pids_limit,
     }
 
 

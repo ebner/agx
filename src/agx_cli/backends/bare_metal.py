@@ -33,11 +33,11 @@ import platform
 import shlex
 import shutil
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from agx_cli import ui
-from agx_cli.backends import BootstrapStatus, MpResult, parse_bootstrap_ok
+from agx_cli.backends import BootstrapStatus, MpResult, parse_bootstrap_ok, stream_lines
 from agx_cli.errors import RuntimeFailure, UserError
 
 # Rootless socket every toolkit ``docker`` call targets. Set by
@@ -126,6 +126,12 @@ def exec_bash(
 
 def exec_in_vm_with_stdin(vm: str, *cmd: str, input_bytes: bytes, check: bool = True) -> MpResult:
     return _run(list(cmd), check=check, input_bytes=input_bytes)
+
+
+def exec_in_vm_stream(vm: str, *cmd: str, on_line: Callable[[str], None]) -> int:
+    """Run ``cmd`` on the host (docker pinned to the rootless socket),
+    streaming output lines to ``on_line``."""
+    return stream_lines(list(cmd), on_line, env=_docker_env())
 
 
 def exec_in_vm_interactive(vm: str, *cmd: str) -> int:

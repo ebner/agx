@@ -11,6 +11,7 @@ state, not just the mock call shape.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from ruamel.yaml import YAML
@@ -1234,3 +1235,173 @@ def test_manifest_corrupt_raises_user_error(cfg_with_agent: AgentsConfig) -> Non
     p.write_text("{ not json", encoding="utf-8")
     with pytest.raises(UserError, match="not valid JSON"):
         mounts_cmd.load_manifest(cfg_with_agent, "coder")
+
+
+# ---------- sensitive host paths + git-metadata warning ----------
+
+
+@pytest.fixture
+def fake_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point ``Path.home()`` at a scratch dir — never the real home."""
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / "projects" / "app").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+@pytest.mark.parametrize(
+    ("rel", "why"),
+    [
+        (".ssh", "is ~/.ssh"),
+        (".config/agx", "is ~/.config/agx"),
+        (".aws/sso", "inside"),  # below a sensitive dir (need not exist yet)
+        ("", "contains ~/.ssh"),  # the home itself
+    ],
+)
+def test_sensitive_host_paths_are_refused(
+    cfg_with_agent: AgentsConfig, fake_home: Path, rel: str, why: str
+) -> None:
+    with pytest.raises(UserError, match=why.replace(".", r"\.")):
+        mounts_cmd.refuse_sensitive_host_path(cfg_with_agent, (fake_home / rel).resolve())
+
+
+def test_root_and_data_dir_are_refused(
+    cfg_with_agent: AgentsConfig, fake_home: Path, tmp_path: Path
+) -> None:
+    data = cfg_with_agent.paths.host_data_dir
+    for host in (Path("/"), data, data / "coder", tmp_path):
+        with pytest.raises(UserError, match=r"data dir|contains"):
+            mounts_cmd.refuse_sensitive_host_path(cfg_with_agent, host.resolve())
+
+
+def test_integration_scratch_dirs_are_the_one_data_dir_exception(
+    cfg_with_agent: AgentsConfig, fake_home: Path
+) -> None:
+    itest = cfg_with_agent.paths.host_data_dir / mounts_cmd.ITEST_SCRATCH_DIR
+    mounts_cmd.refuse_sensitive_host_path(cfg_with_agent, (itest / "ab12cd34" / "shared"))
+    # ...but not the scratch root itself, and nothing else in the data dir.
+    with pytest.raises(UserError, match="data dir"):
+        mounts_cmd.refuse_sensitive_host_path(cfg_with_agent, itest)
+
+
+def test_view_root_is_refused(cfg_with_agent: AgentsConfig, fake_home: Path) -> None:
+    with pytest.raises(UserError, match="view root"):
+        mounts_cmd.refuse_sensitive_host_path(cfg_with_agent, fake_home / "agents-view")
+
+
+def test_ordinary_project_folder_is_allowed(cfg_with_agent: AgentsConfig, fake_home: Path) -> None:
+    mounts_cmd.refuse_sensitive_host_path(cfg_with_agent, fake_home / "projects" / "app")
+
+
+def test_symlink_to_a_sensitive_dir_is_refused_after_resolve(
+    cfg_with_agent: AgentsConfig, fake_home: Path, saved_config: Path
+) -> None:
+    link = fake_home / "projects" / "keys"
+    link.symlink_to(fake_home / ".ssh")
+    with pytest.raises(UserError, match=r"~/\.ssh"):
+        mounts_cmd.add(
+            agent="coder",
+            host=str(link),
+            container="/workspace/keys",
+            readonly=True,
+            target="runtime",
+            restart=False,
+            config_path=saved_config,
+        )
+
+
+def test_git_warning_finds_repo_and_child_repos(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    assert "repo" in (mounts_cmd.git_metadata_warning(repo) or "")
+
+    parent = tmp_path / "code"
+    (parent / "a").mkdir(parents=True)
+    (parent / "a" / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")  # worktree
+    assert "code/a" in (mounts_cmd.git_metadata_warning(parent) or "")
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert mounts_cmd.git_metadata_warning(plain) is None
+
+
+def test_rw_add_of_a_repo_warns(
+    host_folder: Path, saved_config: Path, mounts_mocked, mocker: Any
+) -> None:
+    (host_folder / ".git").mkdir()
+    warn = mocker.patch("agx_cli.ui.warn")
+    mounts_cmd.add(
+        agent="coder",
+        host=str(host_folder),
+        container="/workspace/x",
+        readonly=False,
+        target="runtime",
+        restart=False,
+        config_path=saved_config,
+    )
+    assert any(".git/hooks" in c.args[0] for c in warn.call_args_list)
+
+
+def test_ro_add_of_a_repo_does_not_warn(
+    host_folder: Path, saved_config: Path, mounts_mocked, mocker: Any
+) -> None:
+    (host_folder / ".git").mkdir()
+    warn = mocker.patch("agx_cli.ui.warn")
+    mounts_cmd.add(
+        agent="coder",
+        host=str(host_folder),
+        container="/workspace/x",
+        readonly=True,
+        target="runtime",
+        restart=False,
+        config_path=saved_config,
+    )
+    assert not any(".git/hooks" in c.args[0] for c in warn.call_args_list)
+
+
+def test_registered_access_views_are_refused_even_outside_the_current_root(
+    cfg_with_agent: AgentsConfig, fake_home: Path, mocker: Any
+) -> None:
+    """After a [paths].host_view_dir change, a view under the OLD root
+    still exposes the agent's state."""
+    from agx_cli.access_cmd import View
+
+    old_view = fake_home / "old-views" / "coder"
+    mocker.patch(
+        "agx_cli.access_cmd.registered_views",
+        return_value=[
+            View("coder", cfg_with_agent.paths.host_data_dir / "coder" / ".data", old_view, False)
+        ],
+    )
+    with pytest.raises(UserError, match="coder's `agx access` view"):
+        mounts_cmd.refuse_sensitive_host_path(cfg_with_agent, old_view)
+
+
+@pytest.mark.parametrize(
+    "rel", ["Library/Keychains", "Library/Application Support/Google/Chrome/Default", "Library"]
+)
+def test_macos_credential_and_browser_paths_are_refused(
+    cfg_with_agent: AgentsConfig, fake_home: Path, rel: str
+) -> None:
+    with pytest.raises(UserError):
+        mounts_cmd.refuse_sensitive_host_path(cfg_with_agent, fake_home / rel)
+
+
+def test_itest_exemption_skips_only_the_data_dir_rule(
+    cfg_with_agent: AgentsConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A home that resolves into the scratch tree keeps every other rule."""
+    home = cfg_with_agent.paths.host_data_dir / mounts_cmd.ITEST_SCRATCH_DIR / "h"
+    (home / ".ssh").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    with pytest.raises(UserError, match=r"~/\.ssh"):
+        mounts_cmd.refuse_sensitive_host_path(cfg_with_agent, home / ".ssh")
+
+
+@pytest.mark.parametrize("rel", [".git", ".git/hooks"])
+def test_git_warning_when_the_mount_is_git_metadata_itself(tmp_path: Path, rel: str) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git" / "hooks").mkdir(parents=True)
+    warning = mounts_cmd.git_metadata_warning(repo / rel)
+    assert warning is not None and str(repo) in warning

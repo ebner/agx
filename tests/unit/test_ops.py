@@ -107,21 +107,45 @@ def test_logs_without_follow_dumps_stdout(with_coder: Path, mocker) -> None:
 def test_logs_follow_routes_through_backend_dispatcher(with_coder: Path, mocker) -> None:
     """`agx logs -f` used to os.execvp("multipass", ...), which broke
     under the libvirt and bare_metal backends. It must build the in-VM
-    compose argv and stream via mp.exec_in_vm_interactive (backend-
+    compose argv and stream via mp.exec_in_vm_stream (backend-
     dispatched), exiting with the child's return code — same fix as
     run_in_agent.
     """
-    interactive = mocker.patch("agx_cli.mp.exec_in_vm_interactive", return_value=3)
+    stream = mocker.patch("agx_cli.mp.exec_in_vm_stream", return_value=3)
     with pytest.raises(SystemExit) as exc:
         ops.logs("coder", follow=True, since="10m", config_path=with_coder)
     assert exc.value.code == 3
-    args, _ = interactive.call_args
+    args, _ = stream.call_args
     argv = list(args[1:])
     assert argv[:2] == ["docker", "compose"]
     assert "multipass" not in argv
     assert "logs" in argv and "-f" in argv
     assert "--since" in argv and "10m" in argv
     assert argv[-1] == "hermes-coder"
+
+
+def test_logs_strip_agent_written_terminal_controls(with_coder: Path, mocker) -> None:
+    """Container logs are agent-written; an OSC 52 (clipboard write) or a
+    cursor move must not reach the host terminal. SGR colour survives."""
+    hostile = "ok \x1b[32mgreen\x1b[0m \x1b]52;c;ZXZpbA==\x07done\x1b[2A"
+    echoed: list[str] = []
+    mocker.patch("agx_cli.ui.echo_human", side_effect=echoed.append)
+
+    def fake_stream(vm, *argv, on_line):
+        on_line(hostile)
+        return 0
+
+    mocker.patch("agx_cli.mp.exec_in_vm_stream", side_effect=fake_stream)
+    with pytest.raises(SystemExit):
+        ops.logs("coder", follow=True, config_path=with_coder)
+    assert echoed == ["ok \x1b[32mgreen\x1b[0m done"]
+
+    mocker.patch("agx_cli.compose_runner.logs", return_value=MpResult(hostile, "", 0))
+    emitted = mocker.patch("agx_cli.ui.emit")
+    ops.logs("coder", config_path=with_coder)
+    payload, kw = emitted.call_args.args[0], emitted.call_args.kwargs
+    assert payload["logs"] == hostile  # JSON escapes controls itself
+    assert kw["human"] == "ok \x1b[32mgreen\x1b[0m done"
 
 
 # ---------- doctor checks (table-driven) ----------

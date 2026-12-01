@@ -7,6 +7,10 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 ## [Unreleased]
 
 ### Security
+- `agx mount add` refuses host folders that are, are inside, or contain credentials or agx state: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.docker`, `~/.codex`, `~/.claude`, `~/.config/gh`, `~/.config/gcloud`, keyrings and browser profiles (Linux and macOS locations), `~/.config/agx`, the data dir (every agent's `.env` and `auth.json`), the `agx access` view root and every registered view. That includes `~` and `/`. A read-only mount protects a file from changes, not the secret in it from use.
+- `agx mount add --rw` warns when the folder is a git checkout, contains checkouts, or is git metadata itself (`.git`, `.git/hooks`): an agent that can write `.git/hooks` or `.git/config` gets code run as you on the next host-side git command.
+- `agx logs` (also `-f`) and `agx conversations` strip terminal control sequences from agent-written text before it reaches your terminal or a transcript file: clipboard writes (OSC 52), disguised links, cursor moves, carriage-return overwrites. Colour codes are kept in `logs`. `--json` output is unchanged.
+- Agent containers get `pids_limit` (`[defaults].agent_pids_limit`, default 4096), so a fork bomb or runaway tool loop in one agent can't exhaust the VM's process table for the others. **reseat**
 - Hermes containers no longer get the rootless Docker socket or `DOCKER_HOST`. Anyone who gets root in an agent container could use it to control the whole Docker daemon, and through it every agent's data and secrets (on `bare_metal`: the host user's files). Nothing else in the agent could use it. **reseat**; until then `agx doctor` warns (`<name>.docker_socket`).
 
 ### Changed

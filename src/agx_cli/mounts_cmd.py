@@ -43,6 +43,7 @@ adds *additional* per-folder hops on demand. Per the design lock-in:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -158,6 +159,130 @@ def save_manifest(cfg: AgentsConfig, agent: str, entries: list[MountEntry]) -> N
 
 # ---------- validation ----------
 
+# Host locations no agent gets, not even read-only: credentials an agent
+# could use or exfiltrate (a read-only mount protects the file from
+# changes, not the secret from use), browser profiles, and agx's own
+# config. Relative to the host user's home. Refused when the requested
+# folder IS one of them, lies INSIDE one, or CONTAINS one — so `~` and
+# `/` are refused too; mount the project folders you need instead.
+SENSITIVE_HOME_PATHS: tuple[str, ...] = (
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".codex",
+    ".claude",
+    ".netrc",
+    ".password-store",
+    ".local/share/keyrings",
+    ".config/agx",
+    ".config/gcloud",
+    ".config/gh",
+    ".mozilla",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware",
+    # macOS layouts of the same things (keychains, browser profiles).
+    "Library/Keychains",
+    "Library/Cookies",
+    "Library/Safari",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Firefox",
+    "Library/Application Support/Microsoft Edge",
+)
+
+
+ITEST_SCRATCH_DIR = ".itest"
+
+
+_DATA_DIR = "the agx data dir"
+
+
+def _sensitive_paths(cfg: AgentsConfig, home: Path) -> list[tuple[Path, str]]:
+    from agx_cli.access_cmd import DEFAULT_VIEW_ROOT, registered_views
+
+    paths = [(home / rel, f"~/{rel}") for rel in SENSITIVE_HOME_PATHS]
+    # The data dir holds EVERY agent's .env and auth.json — one agent with
+    # a mount of it reads all the others' credentials.
+    paths.append((cfg.paths.host_data_dir, _DATA_DIR))
+    view_root = cfg.paths.host_view_dir or Path(DEFAULT_VIEW_ROOT.replace("~", str(home), 1))
+    paths.append((view_root, "the `agx access` view root"))
+    # Registered views too: after a [paths].host_view_dir change, a view
+    # mounted under the OLD root still exposes that agent's state.
+    paths += [(v.view, f"{v.agent}'s `agx access` view") for v in registered_views(cfg)]
+    return [(p.resolve(), why) for p, why in paths]
+
+
+def refuse_sensitive_host_path(cfg: AgentsConfig, host: Path, *, home: Path | None = None) -> None:
+    """Raise when ``host`` (resolved) is, is inside, or contains a sensitive path."""
+    home = (home or Path.home()).resolve()
+    # The integration suite's scratch dirs (tests/integration/conftest.py)
+    # live here because it's the one host dir every backend can mount from
+    # (snap-multipass refuses /tmp and dot-paths under $HOME). Test data
+    # only — exempt from the data-dir rule, nothing else.
+    itest_root = cfg.paths.host_data_dir.resolve() / ITEST_SCRATCH_DIR
+    in_itest_scratch = itest_root in host.parents
+    for path, why in _sensitive_paths(cfg, home):
+        if why == _DATA_DIR and in_itest_scratch:
+            continue
+        if host == path or path in host.parents:
+            raise UserError(
+                f"--host {host} is {why}"
+                + ("" if host == path else f" (inside {path})")
+                + " — agents never get credentials or agx state mounted"
+            )
+        if host in path.parents:
+            raise UserError(
+                f"--host {host} contains {why} ({path}) — agents never get credentials or "
+                "agx state mounted; mount the specific folder the agent needs instead"
+            )
+
+
+def git_metadata_warning(host: Path) -> str | None:
+    """Warn when a read-write mount exposes git metadata: an agent that can
+    write ``.git/hooks`` or ``.git/config`` (``core.hooksPath``,
+    ``core.fsmonitor``, aliases) gets code executed AS THE HOST USER the
+    next time someone runs git in that checkout — across the VM boundary.
+    Looks at the folder itself and its direct children (a folder of repos);
+    ``.git`` may be a file (worktrees, submodules)."""
+    # The folder may itself be git metadata (`.git`, `.git/hooks`, ...).
+    git_dir = next((p for p in (host, *host.parents) if p.name == ".git"), None)
+    if git_dir is not None:
+        return (
+            f"--rw on {host} exposes git metadata of {git_dir.parent}: the agent can plant "
+            "hooks or config entries that run as YOU on the next host-side git command there."
+        )
+    candidates = [host / ".git"]
+    with contextlib.suppress(OSError):
+        candidates += [c / ".git" for c in host.iterdir() if c.is_dir() and not c.is_symlink()]
+    repos = [c.parent for c in candidates if c.exists()]
+    if not repos:
+        return None
+    shown = ", ".join(str(r) for r in repos[:3]) + (
+        f" (+{len(repos) - 3} more)" if len(repos) > 3 else ""
+    )
+    return (
+        f"--rw exposes git metadata in {shown}: the agent can plant .git/hooks or "
+        ".git/config entries that run as YOU on the next host-side git command. "
+        "Prefer read-only, or check `git config --local --list` and .git/hooks before "
+        "using git there."
+    )
+
+
+def preflight_host(host: str, *, writable: bool, config_path: Path) -> str | None:
+    """Checks the CLI runs before its --rw prompt: refuses sensitive host
+    paths, returns the git-metadata warning (or None)."""
+    from agx_cli import config as cfg_mod
+
+    cfg = cfg_mod.load(config_path)
+    resolved = Path(host).expanduser().resolve()
+    refuse_sensitive_host_path(cfg, resolved)
+    return git_metadata_warning(resolved) if writable and resolved.is_dir() else None
+
 
 def _validate_paths(host_path: str, container_path: str) -> tuple[Path, str]:
     host = Path(host_path).expanduser()
@@ -248,10 +373,14 @@ def add(
     target: str | None,
     restart: bool,
     config_path: Path,
+    warn_git: bool = True,
 ) -> MountEntry:
     """Append a mount entry: VM mount + compose-override edit (+
     Hermes terminal volume) + manifest persist. Rolled back as a unit
     on any phase failure.
+
+    ``warn_git=False``: the caller already showed the git-metadata
+    warning (the CLI puts it into its --rw prompt).
     """
     from agx_cli import config as cfg_mod
 
@@ -259,6 +388,9 @@ def add(
     svc, agent_type = _resolve_agent(cfg, agent)
 
     host_resolved, container_resolved = _validate_paths(host, container)
+    refuse_sensitive_host_path(cfg, host_resolved)
+    if not readonly and warn_git and (git_warning := git_metadata_warning(host_resolved)):
+        ui.warn(git_warning)
     effective_target = _validate_target(
         agent_type, target if target is not None else _default_target(agent_type)
     )

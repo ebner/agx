@@ -444,6 +444,7 @@ def test_vm_migrate_data_maps_cli_error_exit_codes(mocker: Any) -> None:
 
 def test_mount_add_rw_json_without_yes_refuses_cleanly(mocker: Any, tmp_path: Path) -> None:
     add = mocker.patch("agx_cli.mounts_cmd.add")
+    mocker.patch("agx_cli.mounts_cmd.preflight_host", return_value=None)
 
     result = invoke(
         mocker,
@@ -470,6 +471,7 @@ def test_mount_add_rw_declined_exits_1_as_user_error(mocker: Any, tmp_path: Path
     """Declining the --rw prompt is a user decision → UserError exit 1
     (previously click.Abort)."""
     add = mocker.patch("agx_cli.mounts_cmd.add")
+    mocker.patch("agx_cli.mounts_cmd.preflight_host", return_value=None)
 
     result = invoke(
         mocker,

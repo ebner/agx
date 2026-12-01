@@ -17,12 +17,12 @@ Two design rules carried over from the original mp.py:
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
 from agx_cli import ui
-from agx_cli.backends import MpResult
+from agx_cli.backends import MpResult, exit_with_client, stream_lines
 from agx_cli.errors import RuntimeFailure
 
 MULTIPASS_BIN: Final = "multipass"
@@ -122,6 +122,11 @@ def exec_in_vm_interactive(vm: str, *cmd: str) -> int:
     except FileNotFoundError as e:
         raise RuntimeFailure(f"command not found: {argv[0]} ({e})") from e
     return result.returncode
+
+
+def exec_in_vm_stream(vm: str, *cmd: str, on_line: Callable[[str], None]) -> int:
+    """Run ``cmd`` in the VM, streaming output lines to ``on_line``."""
+    return stream_lines([MULTIPASS_BIN, "exec", vm, "--", *exit_with_client(cmd)], on_line)
 
 
 def transfer_to_vm(host_path: Path, vm: str, vm_path: str) -> MpResult:

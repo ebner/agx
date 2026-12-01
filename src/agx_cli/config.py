@@ -172,6 +172,10 @@ class DefaultsConfig(BaseModel):
     openclaw_base_port: int = 18789
     hermes_mem_limit: str = "2g"
     hermes_cpus: float = 1.5
+    # Process (thread) cap per agent container — a fork bomb or runaway
+    # tool loop otherwise exhausts the VM's pid space for every agent. A
+    # busy Hermes peaked at ~460 (2026-12); 4096 leaves wide headroom.
+    agent_pids_limit: int = 4096
 
 
 class OllamaConfig(BaseModel):

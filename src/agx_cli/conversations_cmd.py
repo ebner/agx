@@ -295,6 +295,7 @@ def _render_session_md(s: dict[str, Any]) -> str:
         return _dt.datetime.fromtimestamp(epoch, tz=_dt.UTC).isoformat()
 
     title = s.get("title") or "(no title)"
+    # (Transcript text is agent-/user-written; see the sanitize call below.)
     lines = [
         f"# {title}",
         "",
@@ -322,7 +323,9 @@ def _render_session_md(s: dict[str, Any]) -> str:
         if content:
             lines.append(content if not content.startswith("#") else "\\" + content)
         lines.append("")
-    return "\n".join(lines)
+    # A transcript is agent- and user-written: someone `cat`ing it must
+    # not get its escape sequences interpreted by their terminal.
+    return ui.sanitize_terminal("\n".join(lines), keep_sgr=False)
 
 
 def _emit(payload: dict[str, Any], *, limit: int) -> None:
@@ -367,4 +370,5 @@ def _emit(payload: dict[str, Any], *, limit: int) -> None:
         if len(sessions) > limit:
             lines.append(f"  ... ({len(sessions) - limit} more)")
 
-    ui.emit(payload, human="\n".join(lines))
+    # Ids, sources and titles come from the agent-writable state.db.
+    ui.emit(payload, human=ui.sanitize_terminal("\n".join(lines), keep_sgr=False))

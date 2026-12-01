@@ -140,6 +140,40 @@ def test_conversations_renders_active_sessions_when_present(with_coder: Path, mo
     assert "15m" in human_arg  # 900 seconds → 15m
 
 
+def test_conversations_status_strips_terminal_controls(with_coder: Path, mocker: Any) -> None:
+    """Session ids, sources and titles come from the agent-writable
+    state.db — none may carry escape sequences into the human table."""
+    canned = {
+        "freshness_window_s": 3600,
+        "total": 1,
+        "open": 1,
+        "ended": 0,
+        "active": 1,
+        "by_platform": {"cli\x1b]0;x\x07": {"total": 1, "open": 1, "active": 1}},
+        "active_sessions": [
+            {
+                "id": "s1\x1b[2J",
+                "source": "cli\x1b]52;c;ZXZpbA==\x07",
+                "title": "plan\x1b[31m!",
+                "message_count": 1,
+                "input_tokens": 1,
+                "output_tokens": 1,
+                "cache_read_tokens": 0,
+                "estimated_cost_usd": 0.0,
+                "ended_at": None,
+                "last_ts": 1234567890.0,
+                "age_s": 60,
+            },
+        ],
+    }
+    mocker.patch("agx_cli.mp.exec_in_vm", return_value=_ok(json.dumps(canned)))
+    emit_spy = mocker.spy(conversations_cmd.ui, "emit")
+    conversations_cmd.status("coder", config_path=with_coder)
+    human_arg = emit_spy.call_args.kwargs["human"]
+    assert "\x1b" not in human_arg and "\x07" not in human_arg
+    assert "plan!" in human_arg
+
+
 def test_conversations_respects_limit(with_coder: Path, mocker: Any) -> None:
     """A high-volume agent with 50 active sessions should render only
     `limit` rows in the table, with a '... (N more)' suffix line.
@@ -417,3 +451,39 @@ def test_export_rejects_openclaw(with_openclaw_personal: Path, tmp_path: Path, m
             "personal", to_dir=tmp_path / "out", config_path=with_openclaw_personal
         )
     exec_spy.assert_not_called()
+
+
+def test_export_and_status_strip_terminal_controls(
+    with_coder: Path, tmp_path: Path, mocker: Any
+) -> None:
+    """Titles and messages are agent-/user-written: an OSC 52 or a colour
+    code must not survive into a transcript someone will `cat`."""
+    canned = {
+        "sessions": [
+            {
+                "id": "s1",
+                "source": "cli",
+                "title": "plan\x1b]52;c;ZXZpbA==\x07",
+                "started_at": 1747310400.0,
+                "ended_at": None,
+                "message_count": 1,
+                "input_tokens": 1,
+                "output_tokens": 1,
+                "model": "m",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "hi \x1b[31mthere\x1b[0m\x1b[2J",
+                        "timestamp": 1747310401.0,
+                        "tool_name": None,
+                        "tool_call_id": None,
+                    }
+                ],
+            }
+        ]
+    }
+    mocker.patch("agx_cli.mp.exec_in_vm", return_value=_ok(json.dumps(canned)))
+    conversations_cmd.export("coder", to_dir=tmp_path / "t", config_path=with_coder)
+    md = (tmp_path / "t" / "s1.md").read_text(encoding="utf-8")
+    assert "\x1b" not in md
+    assert "# plan" in md and "hi there" in md

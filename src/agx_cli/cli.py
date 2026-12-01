@@ -1728,15 +1728,18 @@ def mount_add(
         # ui.confirm (not raw click.confirm) so --json without --yes
         # refuses cleanly instead of hanging, and the decline maps to
         # the toolkit's user-error exit (1) rather than click.Abort.
-        if (
-            writable
-            and not yes
-            and not ui.confirm(
-                f"--rw lets the agent (and any prompt-injected commands) modify files at "
-                f"{host_path}. A compromised agent could overwrite or exfiltrate them. "
-                f"Continue?",
-                default=False,
-            )
+        # Sensitive-path refusal and the git warning come BEFORE the
+        # prompt, so the user decides with them in view.
+        git_warning = mounts_cmd.preflight_host(
+            host_path, writable=writable, config_path=cfg_mod.DEFAULT_CONFIG_PATH
+        )
+        prompted = writable and not yes
+        if prompted and not ui.confirm(
+            f"--rw lets the agent (and any prompt-injected commands) modify files at "
+            f"{host_path}. A compromised agent could overwrite or exfiltrate them. "
+            + (f"{git_warning} " if git_warning else "")
+            + "Continue?",
+            default=False,
         ):
             raise UserError("aborted by user")
         mounts_cmd.add(
@@ -1747,6 +1750,7 @@ def mount_add(
             target=target,
             restart=restart,
             config_path=cfg_mod.DEFAULT_CONFIG_PATH,
+            warn_git=not prompted,
         )
 
     _run(body)

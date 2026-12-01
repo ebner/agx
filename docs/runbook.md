@@ -585,6 +585,8 @@ agx mount add coder --host ~/projects/x --container /workspace/x --restart
 ### Defaults
 
 - **Read-only** unless `--rw`. The AGENTS.md threat model is explicit: a prompt-injected agent can be persuaded into destructive ops on any writable mount.
+- **No credentials, no agx state.** `add` refuses a folder that is, is inside, or contains `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.docker`, `~/.codex`, `~/.claude`, `~/.netrc`, `~/.password-store`, keyrings, `~/.config/{agx,gcloud,gh}`, browser profiles, the data dir or the `agx access` view root — so `~` and `/` too. Symlinks are resolved first. Read-only doesn't help here: it protects a file from changes, not the secret in it from use.
+- **`--rw` on a git checkout warns.** An agent that can write `.git/hooks` or `.git/config` (`core.hooksPath`, `core.fsmonitor`, aliases) gets code run as you the next time you use git in that folder on the host. Prefer read-only, or check `git config --local --list` and `.git/hooks` before using git there.
 - **`--target`** defaults per agent type: **Hermes → `both`** (runtime container + Hermes sandbox via `terminal.docker_volumes`; the sandbox half has no effect under agx, see the [threat model](threat-model.md#1-no-docker-socket-in-agent-containers)), **OpenClaw → `runtime`** (sandbox is Hermes-only).
 - **Per-agent isolation.** On the VM backends each agent gets its own VM-side mount target at `/home/ubuntu/host-extras/<agent>/<hash>-<basename>` — no cross-agent sharing. Two agents wanting the same host folder both run `agx mount add`. On `bare_metal` the bind source is the host folder itself.
 

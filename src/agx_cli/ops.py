@@ -77,9 +77,19 @@ def logs(
         if since:
             argv += ["--since", since]
         argv.append(svc)
-        sys.exit(mp.exec_in_vm_interactive(cfg.vm.name, *argv))
+        # Line-streamed (not a raw stdio passthrough) so agent-written
+        # terminal control sequences are stripped — see ui.sanitize_terminal.
+        sys.exit(
+            mp.exec_in_vm_stream(
+                cfg.vm.name, *argv, on_line=lambda line: ui.echo_human(ui.sanitize_terminal(line))
+            )
+        )
     result = compose_runner.logs(cfg, svc, follow=False, since=since)
-    ui.emit({"name": name, "logs": result.stdout}, human=result.stdout.rstrip())
+    # JSON escapes control characters itself; the human form must not
+    # pass agent-written escape sequences to the terminal.
+    ui.emit(
+        {"name": name, "logs": result.stdout}, human=ui.sanitize_terminal(result.stdout.rstrip())
+    )
 
 
 # ---------- exec ----------

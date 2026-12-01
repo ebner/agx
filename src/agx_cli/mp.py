@@ -21,6 +21,7 @@ one module (``from agx_cli.mp import MpResult``).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -40,6 +41,7 @@ __all__ = [
     "exec_bash",
     "exec_in_vm",
     "exec_in_vm_interactive",
+    "exec_in_vm_stream",
     "exec_in_vm_with_stdin",
     "find",
     "info_vm",
@@ -101,6 +103,11 @@ def exec_in_vm_with_stdin(vm: str, *cmd: str, input_bytes: bytes, check: bool = 
 
 def exec_in_vm_interactive(vm: str, *cmd: str) -> int:
     return int(_b().exec_in_vm_interactive(vm, *cmd))
+
+
+def exec_in_vm_stream(vm: str, *cmd: str, on_line: Callable[[str], None]) -> int:
+    """Run ``cmd`` in the VM, streaming each output line to ``on_line``."""
+    return int(_b().exec_in_vm_stream(vm, *cmd, on_line=on_line))
 
 
 # ---------- file transfer ----------
