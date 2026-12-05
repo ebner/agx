@@ -33,8 +33,9 @@ _NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,49}")
 # features, not to an agent. An agent with one of these names would
 # share its directory with that feature — and `agx remove` deletes
 # the agent dir as root inside the VM, so `create --reuse-data firecrawl`
-# followed by `remove` would take the postgres data with it.
-RESERVED_NAMES = frozenset({"backups", "firecrawl", "models"})
+# followed by `remove` would take the postgres data with it. ``honcho``
+# holds the Honcho stack's database, secrets and generated config.
+RESERVED_NAMES = frozenset({"backups", "firecrawl", "honcho", "models"})
 
 
 # ---------- helpers ----------
@@ -740,6 +741,9 @@ def rename(
 ) -> None:
     validate_name(old_name)
     validate_name(new_name)
+    # the destination only: a legacy agent with a now-reserved name must
+    # stay renamable away
+    refuse_reserved_name(new_name)
     cfg = cfg_mod.load(config_path)
 
     agent_type = _detect_type_from_compose(cfg, old_name)

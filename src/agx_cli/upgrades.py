@@ -598,6 +598,11 @@ def rollback(
                 raise UserError(f"no host snapshot matches {snapshot_id!r} for {name!r}")
 
     vm_snap_name = snapshot_id if vm_only else _latest_vm_snapshot(cfg.vm.name, name)
+    if vm_snap_name:
+        from agx_cli import honcho_cmd
+
+        # before the confirmation and before anything stops
+        honcho_cmd.check_snapshot_restore(cfg, vm_snap_name)
     # A VM-snapshot restore reverts agent data too when it lives on the
     # VM disk — for every agent in the VM, not just this one.
     vm_reverts_all_data = bool(vm_snap_name) and cfg.paths.data_dir_in_vm
@@ -675,7 +680,12 @@ def rollback(
                 # restore helper's "restored: ..." emit would be a
                 # second object mid-command.
                 vm_mod.restore_snapshot(
-                    vm_snap_name, destructive=True, yes=True, config_path=config_path, emit=False
+                    vm_snap_name,
+                    destructive=True,
+                    yes=True,
+                    config_path=config_path,
+                    emit=False,
+                    lock_held=True,
                 )
                 ui.progress("VM restored and restarted")
         except Exception as restore_err:
@@ -884,17 +894,36 @@ def _restore_host_snapshot(cfg: AgentsConfig, archive_path: Path) -> None:
     if it did), and an unprivileged in-VM one has the same problem.
     ``tar -xf`` auto-detects the zstd compression.
     """
+    from agx_cli import honcho_cmd
+
     vm_archive = f"/tmp/agx-restore-{os.getpid()}-{uuid.uuid4().hex[:8]}.tar"
     mp.transfer_to_vm(archive_path, cfg.vm.name, vm_archive)
+    # With Honcho installed, the archive's docker-compose.yml predates the
+    # current Honcho blocks (pins, cluster, env generation). Extract it
+    # separately, merge today's Honcho blocks in and publish it through the
+    # validated atomic write — never leave the old blocks in place.
+    keep_honcho = honcho_cmd.is_installed(cfg)
+    blocks = honcho_cmd.current_blocks(compose.read_compose_doc(cfg)) if keep_honcho else None
+    exclude = " --anchored --exclude=docker-compose.yml" if keep_honcho else ""
     try:
         mp.exec_bash(
             cfg.vm.name,
             (
                 f"set -eu\n"
                 f"cd {cfg.paths.vm_agents_root}\n"
-                f"sudo tar -xf {vm_archive} --numeric-owner\n"
+                f"sudo tar -xf {vm_archive} --numeric-owner{exclude}\n"
             ),
         )
+        if blocks is not None:
+            old = mp.exec_bash(
+                cfg.vm.name,
+                f"sudo tar -xOf {vm_archive} --anchored docker-compose.yml",
+                check=False,
+            )
+            if old.returncode == 0 and old.stdout:
+                doc = compose._yaml().load(old.stdout)
+                honcho_cmd.merge_blocks(doc, blocks)
+                compose.write_compose_atomically(cfg, doc)
     finally:
         mp.exec_in_vm(cfg.vm.name, "rm", "-f", vm_archive, check=False)
 

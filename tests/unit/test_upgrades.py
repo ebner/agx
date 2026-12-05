@@ -676,6 +676,8 @@ def test_rollback_locks_stops_restores_and_recreates_in_order(
         # emit=False: rollback owns the command's single stdout object;
         # the restore helper must not land a second one mid-rollback.
         emit=False,
+        # rollback holds .agents.lock; the honcho re-up must not re-take it
+        lock_held=True,
     )
     # The raw un-orchestrated VM calls must be gone.
     raw_stop.assert_not_called()

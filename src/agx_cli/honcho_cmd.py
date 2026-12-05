@@ -1557,3 +1557,78 @@ def _delete_postgres_dir(cfg: AgentsConfig) -> None:
     )
     if postgres_dir(cfg).exists():
         raise RuntimeFailure(f"{postgres_dir(cfg)} still exists after the delete")
+
+
+# ---------------------------------------------------------------- lifecycle hooks (vm / rollback)
+
+SNAPSHOT_RECORD: Final = ".honcho-snapshots.json"
+
+
+def _snapshot_record_path(cfg: AgentsConfig) -> Path:
+    return cfg.paths.host_data_dir / SNAPSHOT_RECORD
+
+
+def record_snapshot(cfg: AgentsConfig, snapshot: str) -> None:
+    """Called by ``vm.take_snapshot``: remember which Honcho images and
+    cluster a VM snapshot carries (its Docker state holds the containers)."""
+    state = read_state(cfg)
+    if not state.get("initialized"):
+        return
+    path = _snapshot_record_path(cfg)
+    record = secretfile.read_private_json(path) or {}
+    record[snapshot] = {
+        "images": state.get("images"),
+        "cluster": (state.get("cluster") or {}).get("dir"),
+    }
+    secretfile.write_private_json(path, record)
+
+
+def check_snapshot_restore(cfg: AgentsConfig, snapshot: str) -> None:
+    """Before a VM snapshot restore stops anything: refuse when the snapshot's
+    Docker state could start Honcho containers that don't match the current
+    database (other images = possibly another schema, or another cluster)."""
+    state = read_state(cfg)
+    if not state.get("initialized"):
+        return
+    rec = (secretfile.read_private_json(_snapshot_record_path(cfg)) or {}).get(snapshot)
+    current = {"images": state.get("images"), "cluster": (state.get("cluster") or {}).get("dir")}
+    if rec != current:
+        why = (
+            "it was taken before Honcho was installed or by another tool"
+            if rec is None
+            else "Honcho's images or database have changed since"
+        )
+        raise UserError(
+            f"refusing to restore VM snapshot {snapshot!r}: {why}, so the restored VM could start "
+            "Honcho containers that don't match the current database. Restore without the VM "
+            "snapshot, or `agx honcho destroy` first."
+        )
+
+
+def after_snapshot_restore(cfg: AgentsConfig, *, lock_held: bool) -> None:
+    """After a VM snapshot restore: recreate Honcho from the current compose and
+    env (the snapshot's containers were created with the env of that time),
+    through the normal checks — or keep it stopped after a recorded `down`."""
+    state = read_state(cfg)
+    if not state.get("initialized"):
+        return
+    if state.get("stopped"):
+        _compose(cfg, "stop", *compose.HONCHO_SERVICES)
+        return
+    ui.progress("honcho: recreating the stack after the snapshot restore ...")
+    up_locked(cfg, lock_held=lock_held)
+
+
+def current_blocks(doc: Any) -> dict[str, Any]:
+    """The honcho services + internal network of ``doc`` (empty if none)."""
+    services = doc.get("services") or {}
+    blocks = {name: services[name] for name in compose.HONCHO_SERVICES if name in services}
+    net = (doc.get("networks") or {}).get(compose.HONCHO_NETWORK)
+    return {"services": blocks, "network": net}
+
+
+def merge_blocks(doc: Any, blocks: dict[str, Any]) -> None:
+    """Replace whatever honcho state ``doc`` has with ``blocks``."""
+    compose.remove_honcho_blocks(doc)
+    if blocks["services"]:
+        compose.set_honcho_blocks(doc, blocks["services"])

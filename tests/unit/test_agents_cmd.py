@@ -1359,3 +1359,17 @@ def test_remove_treats_legacy_bare_metal_mount_source_as_agx_owned(
     assert mounts_cmd.user_override_entries(cfg, "coder", "hermes-coder") == []
     mounts_cmd.remove_all_for_agent(cfg, "coder")
     assert "hermes-coder" not in _override_services(cfg)
+
+
+def test_honcho_is_reserved_for_create_rename_and_import(tmp_path: Path) -> None:
+    from agx_cli import agents_cmd, export_cmd
+
+    assert "honcho" in agents_cmd.RESERVED_NAMES
+    with pytest.raises(UserError, match="reserved"):
+        agents_cmd.refuse_reserved_name("honcho")
+    with pytest.raises(UserError, match="reserved"):
+        agents_cmd.rename("coder", "honcho", config_path=tmp_path / "missing.toml")
+    with pytest.raises(UserError, match="reserved"):
+        export_cmd.import_archive(
+            "honcho", tmp_path / "x.tar.zst", config_path=tmp_path / "missing.toml"
+        )

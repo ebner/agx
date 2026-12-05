@@ -532,6 +532,9 @@ def take_snapshot(
 
                 libvirt_mod.wait_for_ssh(cfg.vm.name, wait_cloud_init=False)
 
+    from agx_cli import honcho_cmd
+
+    honcho_cmd.record_snapshot(cfg, full_name)
     if emit:
         ui.emit({"vm": cfg.vm.name, "snapshot": full_name}, human=f"snapshot: {full_name}")
     return full_name
@@ -565,6 +568,7 @@ def restore_snapshot(
     yes: bool = False,
     config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH,
     emit: bool = True,
+    lock_held: bool = False,
 ) -> None:
     """Revert the VM to a prior snapshot.
 
@@ -586,6 +590,10 @@ def restore_snapshot(
             "`agx import <name> <archive>` to restore an `agx export` archive."
         )
     snapshot_id = f"{cfg.vm.name}.{snapshot_name}"
+    from agx_cli import honcho_cmd
+
+    # before anything stops: the snapshot's Docker state must match Honcho's
+    honcho_cmd.check_snapshot_restore(cfg, snapshot_name)
 
     requires_downtime = cfg.vm.backend == "libvirt" and not cfg.paths.data_dir_in_vm
     was_running = requires_downtime and _vm_running(cfg.vm.name)
@@ -624,6 +632,7 @@ def restore_snapshot(
                 from agx_cli.backends import libvirt as libvirt_mod
 
                 libvirt_mod.wait_for_ssh(cfg.vm.name, wait_cloud_init=False)
+    honcho_cmd.after_snapshot_restore(cfg, lock_held=lock_held)
 
     if emit:
         ui.emit({"vm": cfg.vm.name, "restored": snapshot_id}, human=f"restored: {snapshot_id}")

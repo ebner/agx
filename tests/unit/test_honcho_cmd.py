@@ -557,3 +557,56 @@ def test_corrupt_state_fails_closed(cfg: AgentsConfig, config_path: Path, fake: 
     (cfg.paths.host_data_dir / honcho_cmd.STATE_FILE).write_text("{oops")
     with pytest.raises(UserError, match="not valid JSON"):
         honcho_cmd.read_state(cfg)
+
+
+# ---------------------------------------------------------------- lifecycle hooks
+
+
+def test_snapshot_record_and_restore_check(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    honcho_cmd.check_snapshot_restore(cfg, "anything")  # not installed: no-op
+    _key(config_path)
+    _up(config_path)
+    with pytest.raises(UserError, match="before Honcho was installed"):
+        honcho_cmd.check_snapshot_restore(cfg, "pre-upgrade-coder-1")
+    honcho_cmd.record_snapshot(cfg, "pre-upgrade-coder-1")
+    honcho_cmd.check_snapshot_restore(cfg, "pre-upgrade-coder-1")
+    honcho_cmd.upgrade(tag="v3.9.0", config_path=config_path)
+    with pytest.raises(UserError, match="have changed since"):
+        honcho_cmd.check_snapshot_restore(cfg, "pre-upgrade-coder-1")
+
+
+def test_after_snapshot_restore_respects_down(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    honcho_cmd.down(config_path=config_path)
+    fake.running = set(compose.HONCHO_SERVICES)  # the snapshot's containers came back up
+    honcho_cmd.after_snapshot_restore(cfg, lock_held=False)
+    assert fake.running == set()
+
+
+def test_after_snapshot_restore_recreates(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    fake.calls.clear()
+    honcho_cmd.after_snapshot_restore(cfg, lock_held=False)
+    assert any("--force-recreate" in c and "honcho-api" in c for c in fake.calls)
+
+
+def test_merge_blocks_puts_current_honcho_into_old_compose(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    current = compose.load_compose(cfg.paths.host_data_dir / "docker-compose.yml")
+    blocks = honcho_cmd.current_blocks(current)
+    old = compose._yaml().load("services:\n  coder:\n    image: nousresearch/hermes-agent:v0.21\n")
+    honcho_cmd.merge_blocks(old, blocks)
+    assert set(old["services"]) == {"coder", *compose.HONCHO_SERVICES}
+    assert old["services"]["honcho-api"]["image"] == APP_PIN
+    assert old["networks"][compose.HONCHO_NETWORK] == {"internal": True}

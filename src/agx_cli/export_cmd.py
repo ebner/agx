@@ -38,6 +38,7 @@ from agx_cli import config as cfg_mod
 from agx_cli.agents_cmd import (
     AGENT_TYPES,
     _detect_type_from_compose,
+    refuse_reserved_name,
     validate_name,
 )
 from agx_cli.config import AgentsConfig
@@ -296,6 +297,7 @@ def import_archive(
     callers (``vm rebuild``) that own the command's single stdout object.
     """
     validate_name(name)
+    refuse_reserved_name(name)
     cfg = cfg_mod.load(config_path)
     if not archive_path.exists():
         raise UserError(f"archive not found: {archive_path}")
