@@ -195,6 +195,7 @@ def doctor(
         _check_codex_auth(cfg, report)
         _check_arm64_emulation(cfg, report)
         _check_firecrawl_running(cfg, report)
+        _check_honcho(cfg, report)
         _check_inference_health(cfg, report)
         _check_tailscale(cfg, report)
         _check_access_views(cfg, report)
@@ -1559,6 +1560,14 @@ def _check_tailscale(cfg: AgentsConfig, report: DoctorReport) -> None:
     else:
         detail = vm_state.get("error") or f"backend_state={backend_state or 'unknown'}"
         report.add("tailscale", "warn", f"{detail} — `agx tailscale up` to (re)connect")
+
+
+def _check_honcho(cfg: AgentsConfig, report: DoctorReport) -> None:
+    """Honcho memory server (opt-in; see honcho_cmd.doctor_rows). Warn-only."""
+    from agx_cli import honcho_cmd
+
+    for name, status, detail in honcho_cmd.doctor_rows(cfg):
+        report.add(name, status, detail)
 
 
 def _check_firecrawl_running(cfg: AgentsConfig, report: DoctorReport) -> None:

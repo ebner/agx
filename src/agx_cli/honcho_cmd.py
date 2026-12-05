@@ -1632,3 +1632,90 @@ def merge_blocks(doc: Any, blocks: dict[str, Any]) -> None:
     compose.remove_honcho_blocks(doc)
     if blocks["services"]:
         compose.set_honcho_blocks(doc, blocks["services"])
+
+
+# ---------------------------------------------------------------- doctor
+
+
+def doctor_rows(cfg: AgentsConfig) -> list[tuple[str, str, str]]:
+    """Rows for ``agx doctor``: ``(check, ok|warn, detail)``. All ``warn``, never
+    ``fail``: a Honcho problem must not roll back an unrelated agent upgrade
+    (upgrade gates on doctor). Opt-in: nothing when Honcho isn't installed.
+    Details are field names and counts only, never log text."""
+    try:
+        state = read_state(cfg)
+    except UserError as e:
+        return [("honcho_running", "warn", f"state file unreadable: {e}")]
+    if not state and not is_installed(cfg):
+        return []
+    rows: list[tuple[str, str, str]] = []
+    failed = state.get("failed_upgrade")
+    journal = pending_journal(cfg)
+    if failed:
+        rows.append(
+            (
+                "honcho_journal",
+                "warn",
+                f"last upgrade failed; run `agx honcho restore {failed['generation']}`",
+            )
+        )
+    elif journal is not None:
+        rows.append(
+            (
+                "honcho_journal",
+                "warn",
+                f"interrupted {journal.op} since {journal.started_at:%Y-%m-%d %H:%M}Z; re-run it",
+            )
+        )
+    rps = _compose(cfg, "ps", "--all", "--format", "json", *compose.HONCHO_SERVICES)
+    rows_ps = {str(r.get("Service")): r for r in _ps_rows(rps.stdout or "")}
+    if state.get("stopped"):
+        rows.append(("honcho_running", "ok", "stopped with `agx honcho down`"))
+    else:
+        bad = []
+        for svc in compose.HONCHO_SERVICES:
+            r = rows_ps.get(svc) or {}
+            st, health = str(r.get("State") or "absent"), str(r.get("Health") or "")
+            if st != "running" or health not in ("", "healthy"):
+                bad.append(f"{svc}={st}{'/' + health if health else ''}")
+        rows.append(
+            (
+                "honcho_running",
+                "warn" if bad else "ok",
+                ("not running: " + ", ".join(bad) + " (`agx honcho up`)") if bad else "running",
+            )
+        )
+        if not bad:
+            problems = probe(cfg, "honcho-api")
+            rows.append(
+                (
+                    "honcho_config",
+                    "warn" if problems else "ok",
+                    f"{len(problems)} difference(s), e.g. {problems[0]}"
+                    if problems
+                    else "matches [honcho]",
+                )
+            )
+    if state.get("initialized"):
+        gens = list_generations(cfg)
+        if not gens:
+            rows.append(
+                (
+                    "honcho_backup",
+                    "warn",
+                    "no backup yet (`agx honcho backup`; keep `agx export-cron` on)",
+                )
+            )
+        else:
+            last = datetime.fromisoformat(str(gens[-1]["created_at"]))
+            age_h = (datetime.now(UTC) - last).total_seconds() / 3600
+            limit = cfg.honcho.backup_max_age_hours
+            rows.append(
+                (
+                    "honcho_backup",
+                    "warn" if age_h > limit else "ok",
+                    f"newest {gens[-1]['gen']} is {age_h:.0f} h old"
+                    + (f" (> {limit} h; is `agx export-cron` installed?)" if age_h > limit else ""),
+                )
+            )
+    return rows

@@ -629,3 +629,42 @@ def test_migrate_data_refused_with_honcho(
     monkeypatch.setattr(access_cmd, "refuse_if_view_registered", lambda *a, **k: None)
     with pytest.raises(UserError, match="Honcho is installed"):
         migrate_cmd.migrate_data(yes=True, config_path=config_path)
+
+
+# ---------------------------------------------------------------- doctor
+
+
+def test_doctor_silent_when_not_installed(cfg: AgentsConfig, fake: FakeVM) -> None:
+    assert honcho_cmd.doctor_rows(cfg) == []
+
+
+def test_doctor_rows_never_fail(cfg: AgentsConfig, config_path: Path, fake: FakeVM) -> None:
+    _key(config_path)
+    _up(config_path)
+    rows = {n: (s, d) for n, s, d in honcho_cmd.doctor_rows(cfg)}
+    assert rows["honcho_running"][0] == "ok"
+    assert rows["honcho_config"][0] == "ok"
+    assert rows["honcho_backup"][0] == "warn"  # no backup yet
+    honcho_cmd.backup(config_path=config_path, emit=False)
+    fake.running.discard("honcho-deriver")
+    fake.probe_out = PROBE_OK.replace('"use_auth": true', '"use_auth": false')
+    rows = {n: (s, d) for n, s, d in honcho_cmd.doctor_rows(cfg)}
+    assert rows["honcho_backup"][0] == "ok"
+    assert rows["honcho_running"][0] == "warn" and "honcho-deriver" in rows["honcho_running"][1]
+    assert all(s in ("ok", "warn") for s, _ in rows.values())
+
+
+def test_doctor_reports_failed_upgrade(cfg: AgentsConfig, config_path: Path, fake: FakeVM) -> None:
+    _key(config_path)
+    _up(config_path)
+    fake.fail_migrate = True
+    with pytest.raises(RuntimeFailure):
+        honcho_cmd.upgrade(tag="v3.9.0", config_path=config_path)
+    rows = {n: (s, d) for n, s, d in honcho_cmd.doctor_rows(cfg)}
+    assert rows["honcho_journal"][0] == "warn"
+    assert "agx honcho restore g-" in rows["honcho_journal"][1]
+
+
+def test_doctor_corrupt_state_is_a_warning(cfg: AgentsConfig, fake: FakeVM) -> None:
+    (cfg.paths.host_data_dir / honcho_cmd.STATE_FILE).write_text("{x")
+    assert honcho_cmd.doctor_rows(cfg)[0][:2] == ("honcho_running", "warn")
