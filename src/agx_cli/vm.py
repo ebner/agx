@@ -7,6 +7,7 @@ read/write goes through ``config``. That way the unit tests mock at the
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import uuid
@@ -463,6 +464,7 @@ def take_snapshot(
     yes: bool = False,
     config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH,
     emit: bool = True,
+    lock_held: bool = False,
 ) -> str:
     """Take a VM snapshot.
 
@@ -478,6 +480,10 @@ def take_snapshot(
     suppresses the final :func:`ui.emit` — used by ``agx upgrade``,
     which already narrates its snapshot phase via ``ui.progress`` and
     must keep stdout to exactly one object of its own.
+
+    Holds ``.agents.lock`` from the stop to the Honcho record (``lock_held``:
+    the caller already does), so the snapshot's Docker state and the
+    recorded Honcho pins can't come from different moments.
     """
     cfg = cfg_mod.load(config_path)
     if cfg.vm.backend == "bare_metal":
@@ -512,26 +518,36 @@ def take_snapshot(
     ):
         raise UserError("aborted by user")
 
-    if was_running:
-        ui.info(f"stopping {cfg.vm.name!r} for snapshot...")
-        mp.stop_vm(cfg.vm.name)
-        # Wait for shutdown to complete (ACPI can take ~20s on a
-        # busy Ubuntu cloud image).
-        _wait_for_vm_stopped(cfg.vm.name, timeout_s=60)
+    from agx_cli import compose as compose_mod
+    from agx_cli import honcho_cmd
 
-    try:
-        result = mp.snapshot(cfg.vm.name, full_name, comment=comment)
-        if result.returncode != 0:
-            raise RuntimeFailure(f"snapshot failed: {(result.stderr or 'unknown error').strip()}")
-    finally:
+    lock = (
+        contextlib.nullcontext() if lock_held else compose_mod.acquire_lock(cfg.paths.host_data_dir)
+    )
+    with lock:
         if was_running:
-            ui.info(f"restarting {cfg.vm.name!r}...")
-            mp.start_vm(cfg.vm.name)
-            if cfg.vm.backend == "libvirt":
-                from agx_cli.backends import libvirt as libvirt_mod
+            ui.info(f"stopping {cfg.vm.name!r} for snapshot...")
+            mp.stop_vm(cfg.vm.name)
+            # Wait for shutdown to complete (ACPI can take ~20s on a
+            # busy Ubuntu cloud image).
+            _wait_for_vm_stopped(cfg.vm.name, timeout_s=60)
 
-                libvirt_mod.wait_for_ssh(cfg.vm.name, wait_cloud_init=False)
+        try:
+            result = mp.snapshot(cfg.vm.name, full_name, comment=comment)
+            if result.returncode != 0:
+                raise RuntimeFailure(
+                    f"snapshot failed: {(result.stderr or 'unknown error').strip()}"
+                )
+        finally:
+            if was_running:
+                ui.info(f"restarting {cfg.vm.name!r}...")
+                mp.start_vm(cfg.vm.name)
+                if cfg.vm.backend == "libvirt":
+                    from agx_cli.backends import libvirt as libvirt_mod
 
+                    libvirt_mod.wait_for_ssh(cfg.vm.name, wait_cloud_init=False)
+
+        honcho_cmd.record_snapshot(cfg, full_name)
     if emit:
         ui.emit({"vm": cfg.vm.name, "snapshot": full_name}, human=f"snapshot: {full_name}")
     return full_name
@@ -565,6 +581,7 @@ def restore_snapshot(
     yes: bool = False,
     config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH,
     emit: bool = True,
+    lock_held: bool = False,
 ) -> None:
     """Revert the VM to a prior snapshot.
 
@@ -586,6 +603,10 @@ def restore_snapshot(
             "`agx import <name> <archive>` to restore an `agx export` archive."
         )
     snapshot_id = f"{cfg.vm.name}.{snapshot_name}"
+    from agx_cli import honcho_cmd
+
+    # before anything stops: the snapshot's Docker state must match Honcho's
+    honcho_cmd.check_snapshot_restore(cfg, snapshot_name)
 
     requires_downtime = cfg.vm.backend == "libvirt" and not cfg.paths.data_dir_in_vm
     was_running = requires_downtime and _vm_running(cfg.vm.name)
@@ -607,23 +628,34 @@ def restore_snapshot(
     ):
         raise UserError("aborted by user")
 
-    if was_running:
-        ui.info(f"stopping {cfg.vm.name!r} for restore...")
-        mp.stop_vm(cfg.vm.name)
-        _wait_for_vm_stopped(cfg.vm.name, timeout_s=60)
+    from agx_cli import compose as compose_mod
 
-    try:
-        result = mp.restore(snapshot_id, destructive=destructive)
-        if result.returncode != 0:
-            raise RuntimeFailure(f"restore failed: {(result.stderr or 'unknown error').strip()}")
-    finally:
+    lock = (
+        contextlib.nullcontext() if lock_held else compose_mod.acquire_lock(cfg.paths.host_data_dir)
+    )
+    with lock:
+        # again under the lock: a Honcho upgrade may have run meanwhile
+        honcho_cmd.check_snapshot_restore(cfg, snapshot_name)
         if was_running:
-            ui.info(f"restarting {cfg.vm.name!r}...")
-            mp.start_vm(cfg.vm.name)
-            if cfg.vm.backend == "libvirt":
-                from agx_cli.backends import libvirt as libvirt_mod
+            ui.info(f"stopping {cfg.vm.name!r} for restore...")
+            mp.stop_vm(cfg.vm.name)
+            _wait_for_vm_stopped(cfg.vm.name, timeout_s=60)
 
-                libvirt_mod.wait_for_ssh(cfg.vm.name, wait_cloud_init=False)
+        try:
+            result = mp.restore(snapshot_id, destructive=destructive)
+            if result.returncode != 0:
+                raise RuntimeFailure(
+                    f"restore failed: {(result.stderr or 'unknown error').strip()}"
+                )
+        finally:
+            if was_running:
+                ui.info(f"restarting {cfg.vm.name!r}...")
+                mp.start_vm(cfg.vm.name)
+                if cfg.vm.backend == "libvirt":
+                    from agx_cli.backends import libvirt as libvirt_mod
+
+                    libvirt_mod.wait_for_ssh(cfg.vm.name, wait_cloud_init=False)
+        honcho_cmd.after_snapshot_restore(cfg, lock_held=True)
 
     if emit:
         ui.emit({"vm": cfg.vm.name, "restored": snapshot_id}, human=f"restored: {snapshot_id}")
@@ -652,6 +684,7 @@ REBUILD_PHASES = [
     "vm_destroyed",
     "vm_initted",
     "state_restored",
+    "honcho_reattached",
     "services_started",
     "sidecars_started",
 ]
@@ -850,6 +883,23 @@ def rebuild(
                 ui.progress(f"importing {name!r} from {archives[-1].name}...")
                 export_cmd.import_archive(name, archives[-1], config_path=config_path, emit=False)
             journal.advance("state_restored")
+
+        if not journal.is_phase_done("honcho_reattached"):
+            # Honcho's data, secrets and compose blocks survive on the host
+            # share; the fresh VM only needs its containers recreated. Done
+            # BEFORE the agents start (they would otherwise come up without
+            # their memory server) and through the normal checked `up`
+            # (storage check, probes). Required, not best-effort: a failure
+            # leaves the rebuild journal open. Older journals don't declare
+            # the phase — the step still runs (it is idempotent).
+            from agx_cli import honcho_cmd
+
+            hstate = honcho_cmd.read_state(cfg)
+            if hstate.get("initialized") and not hstate.get("stopped"):
+                ui.progress("re-attaching the Honcho stack...")
+                honcho_cmd.up_locked(cfg, lock_held=True)
+            if "honcho_reattached" in journal.phases:
+                journal.advance("honcho_reattached")
 
         if not journal.is_phase_done("services_started"):
             # `docker compose up -d` per service via compose_runner, so a
@@ -1099,6 +1149,13 @@ def destroy(*, yes: bool = False, config_path: Path = cfg_mod.DEFAULT_CONFIG_PAT
     ):
         raise UserError("aborted by user")
     mp.delete_vm(cfg.vm.name, purge=True)
+    from agx_cli import honcho_cmd
+
+    if honcho_cmd.is_installed(cfg):
+        ui.warn(
+            "Honcho's database, secrets and backups stay in the data dir (honcho/, "
+            "backups/honcho/); after `agx vm init`, `agx honcho up` brings the stack back"
+        )
     ui.emit({"vm": cfg.vm.name, "status": "destroyed"}, human=f"{cfg.vm.name}: destroyed")
 
 

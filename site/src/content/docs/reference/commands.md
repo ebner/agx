@@ -30,6 +30,7 @@ The task-oriented map of the CLI. The full options of every command are in the g
 | `agx inference up/down/status/load/unload` | **In-VM** local inference (Ollama, llama.cpp) as sibling services | [local inference](/agx/how-to/local-inference/) |
 | `agx model pull/list/rm/use` | Local model lifecycle + wiring an agent to an engine | [local inference](/agx/how-to/local-inference/) |
 | `agx firecrawl up/down/status/logs/destroy` | Project-scoped self-hosted Firecrawl stack, digest-pinned | [Firecrawl](/agx/how-to/firecrawl/) |
+| `agx honcho set-key/up/down/status/logs/backup/restore/destroy` | Project-scoped Honcho memory server: verified backup generations, quiesced upgrades (libvirt with the data dir on the host) | [Honcho](/agx/how-to/honcho/) |
 | `agx profile list <name>` | List a Hermes agent's profiles; most Hermes commands take `--profile` | [profiles](/agx/concepts/agents-profiles-skills/#working-with-hermes-profiles-inside-one-container) |
 | `agx tailscale up/down/status/upgrade` | Put the VM on your tailnet, e.g. to reach a dashboard from your phone (VM backends only) | [Tailscale](/agx/setups/remote-tailscale/) |
 | `agx conversations status/export` | Session stats + Markdown transcript export (Hermes) | [migration](/agx/how-to/migrate-hermes-openclaw/) |

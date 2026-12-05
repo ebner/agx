@@ -30,6 +30,7 @@ Phases (each idempotent, journaled at `<data-dir>/.journal/rebuild-<vm>-<utc>.js
 | `vm_destroyed` | `multipass delete --purge` the old VM |
 | `vm_initted` | fresh `agx vm init` with the (overridden or kept) sizing |
 | `state_restored` | `agx import` each agent from its staging archive |
+| `honcho_reattached` | if [Honcho](/agx/how-to/honcho/) is installed: bring it up on the new VM (its data stayed on the host) through the usual checks, before the agents start. Required: a failure leaves the rebuild resumable |
 | `services_started` | `docker compose up -d` each service |
 | `sidecars_started` | re-up the project-scoped sidecar stacks (firecrawl, ollama, llama-cpp model services) — their containers lived only in the old VM's engine. Best-effort: a sidecar that fails to come back warns with the manual command and never fails the rebuild |
 
@@ -44,4 +45,5 @@ agx vm destroy --yes           # skip both the export offer and the destroy prom
 agx vm destroy --export-first  # always export before destroying
 ```
 
-`vm destroy` does not touch `<data-dir>` or `~/.codex`. To reset completely, manually `rm -rf <data-dir>` afterward (irreversible).
+`vm destroy` does not touch `<data-dir>` or `~/.codex`. Honcho's database, secrets and backups stay
+in the data dir; after `agx vm init`, `agx honcho up` brings the stack back. To reset completely, manually `rm -rf <data-dir>` afterward (irreversible).

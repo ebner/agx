@@ -166,6 +166,7 @@ def migrate_data(
     from agx_cli import access_cmd
 
     access_cmd.refuse_if_view_registered(cfg, None, "migrate the data dir into the VM")
+    _refuse_with_honcho(cfg)
 
     peek = Journal.find_resumable(cfg.paths.host_data_dir, MIGRATE_OP, cfg.vm.name)
     if peek is None and cfg.paths.data_dir_in_vm:
@@ -206,6 +207,8 @@ def migrate_data(
 
     with compose.acquire_lock(cfg.paths.host_data_dir):
         access_cmd.refuse_if_view_registered(cfg, None, "migrate the data dir into the VM")
+        # again under the lock: a Honcho install may have run meanwhile
+        _refuse_with_honcho(cfg)
         # Re-find AND re-reconcile under the lock (mirrors upgrades'
         # relock pattern — the unlocked peek is only the fast path).
         journal = _reconcile_journal(
@@ -393,6 +396,17 @@ def migrate_data(
 
 
 # ---------- phase helpers ----------
+
+
+def _refuse_with_honcho(cfg: AgentsConfig) -> None:
+    from agx_cli import honcho_cmd
+
+    if honcho_cmd.is_installed(cfg):
+        raise UserError(
+            "Honcho is installed, and agx doesn't support Honcho with the data dir inside the VM "
+            "yet (its database and secrets would live on the VM disk). Back it up and remove it "
+            "first: `agx honcho destroy` (takes a final verified backup)."
+        )
 
 
 def _reconcile_journal(cfg: AgentsConfig, journal: Journal | None) -> Journal | None:

@@ -42,7 +42,7 @@ For crash-consistent snapshots, run `agx export <name>` first — that writes a 
 
 ```bash
 agx export coder              # one agent
-agx export --all              # all agents
+agx export --all              # all agents (+ a Honcho backup generation, if installed)
 agx export --all --to ~/elsewhere/  # send archives somewhere other than <data-dir>/backups/
 
 # Schedule one or more daily runs via host cron. Comma-separated times
@@ -53,6 +53,12 @@ agx export-cron install --time 02:30,08:30,14:30,20:30     # four times a day
 agx export-cron status
 agx export-cron uninstall
 ```
+
+With the [Honcho memory server](/agx/how-to/honcho/) installed, `export --all` also takes a
+verified Honcho backup generation into `<data-dir>/backups/honcho/` (always there, also with
+`--to`). Every export is attempted even when one fails; the command then exits non-zero and names
+the failures. Honcho's live database directory carries a `CACHEDIR.TAG`: back up
+`backups/honcho/` and `honcho/secrets.json`, not the running database.
 
 ## Picking a schedule for SQLite-heavy use
 

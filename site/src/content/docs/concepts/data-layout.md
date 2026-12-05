@@ -18,6 +18,9 @@ Everything agx manages lives under one host directory, the data dir (`<data-dir>
 | `<data-dir>/<name>/.env` | Per-agent secrets (API keys for skills). Managed via `agx secret …`. Wired into the container via compose `env_file:`. |
 | `<data-dir>/.firecrawl-state.json` | Captured image digests for the self-hosted Firecrawl stack (managed by `agx firecrawl …`). |
 | `<data-dir>/firecrawl/postgres/` | Postgres data for self-hosted Firecrawl. Bind-mounted, duplicity-friendly. |
+| `<data-dir>/honcho/` | The Honcho memory server (`agx honcho …`): `secrets.json` (signing secret, database password, provider key; 0600 — keep it in the host backup), generated config/env files, and `postgres/<cluster>/` (the live database; tagged `CACHEDIR.TAG` because a file copy of a running database isn't consistent). |
+| `<data-dir>/.honcho-state.json`, `<data-dir>/.honcho-snapshots.json` | Honcho's image pins, database identity and embedding model; the Honcho versions each VM snapshot carries. |
+| `<data-dir>/backups/honcho/` | Verified Honcho backup generations (dump + manifest, 0600). Never deleted by agx except routine ones beyond `[honcho].keep_backups`. |
 | `<data-dir>/<name>/.openviking/` | OpenViking sidecar's per-agent data (when `agx memory enable openviking <name>`). |
 | `<data-dir>/.codex/` | Toolkit-scoped Codex auth (separate from your personal `~/.codex/`). |
 | `<data-dir>/.memory-state/` | Per-agent record of which memory backend the toolkit enabled. |

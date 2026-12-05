@@ -23,6 +23,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import time
 import uuid
 from dataclasses import dataclass
@@ -535,6 +536,7 @@ def rollback(
     *,
     snapshot_id: str | None = None,
     yes: bool = False,
+    no_vm_snapshot: bool = False,
     config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH,
 ) -> None:
     """Restore an agent from a pre-upgrade snapshot.
@@ -548,6 +550,11 @@ def rollback(
       name; ONLY the VM is restored (host data unchanged).
     - Otherwise: matched by suffix against archive names; if exactly one
       matches, that's used.
+
+    ``no_vm_snapshot``: restore the host archive only, leave the VM disk
+    as it is (the matching VM snapshot holds the old image; with the data
+    dir on the host the archive alone is the agent's state). Needed when a
+    VM snapshot can't be restored, e.g. because Honcho changed since.
 
     Confirms unless ``--yes``.
 
@@ -597,7 +604,25 @@ def rollback(
             else:
                 raise UserError(f"no host snapshot matches {snapshot_id!r} for {name!r}")
 
-    vm_snap_name = snapshot_id if vm_only else _latest_vm_snapshot(cfg.vm.name, name)
+    if vm_only and no_vm_snapshot:
+        raise UserError(f"{snapshot_id!r} is a VM snapshot; --no-vm-snapshot leaves nothing to do")
+    if no_vm_snapshot and cfg.paths.data_dir_in_vm:
+        raise UserError(
+            "--no-vm-snapshot needs the data dir on the host: with --data-dir-in-vm the agent's "
+            "state lives in the VM snapshot"
+        )
+    vm_snap_name = (
+        None
+        if no_vm_snapshot
+        else snapshot_id
+        if vm_only
+        else _latest_vm_snapshot(cfg.vm.name, name)
+    )
+    if vm_snap_name:
+        from agx_cli import honcho_cmd
+
+        # before the confirmation and before anything stops
+        honcho_cmd.check_snapshot_restore(cfg, vm_snap_name)
     # A VM-snapshot restore reverts agent data too when it lives on the
     # VM disk — for every agent in the VM, not just this one.
     vm_reverts_all_data = bool(vm_snap_name) and cfg.paths.data_dir_in_vm
@@ -622,6 +647,12 @@ def rollback(
     # dir — a mutation like any other; hold the flock so it serializes
     # against parallel create/upgrade/reseat invocations.
     with compose.acquire_lock(cfg.paths.host_data_dir):
+        if vm_snap_name:
+            from agx_cli import honcho_cmd
+
+            # again under the lock, BEFORE the host archive is applied: a
+            # Honcho upgrade may have run while the prompt was open
+            honcho_cmd.check_snapshot_restore(cfg, vm_snap_name)
         # Resolve the agent's service so the container can be stopped
         # before extraction and recreated afterwards. Rolling back a
         # REMOVED agent's archive is legitimate — there's simply no
@@ -675,7 +706,12 @@ def rollback(
                 # restore helper's "restored: ..." emit would be a
                 # second object mid-command.
                 vm_mod.restore_snapshot(
-                    vm_snap_name, destructive=True, yes=True, config_path=config_path, emit=False
+                    vm_snap_name,
+                    destructive=True,
+                    yes=True,
+                    config_path=config_path,
+                    emit=False,
+                    lock_held=True,
                 )
                 ui.progress("VM restored and restarted")
         except Exception as restore_err:
@@ -883,18 +919,58 @@ def _restore_host_snapshot(cfg: AgentsConfig, archive_path: Path) -> None:
     can't even enter ``<name>/.data`` (and couldn't restore the owners
     if it did), and an unprivileged in-VM one has the same problem.
     ``tar -xf`` auto-detects the zstd compression.
+
+    The archive's ``docker-compose.yml`` is never extracted raw: everything
+    else is extracted first (the old compose may reference files only the
+    archive holds, such as a removed agent's ``.env``), then the compose is
+    read from the archive, its Honcho blocks (pins, cluster, env generation
+    of that time, possibly of a since-destroyed stack) are replaced with
+    today's (or dropped), and it is published through the validated atomic
+    write. If that fails, the rollback fails with the current compose in
+    place.
     """
+    from agx_cli import honcho_cmd
+
     vm_archive = f"/tmp/agx-restore-{os.getpid()}-{uuid.uuid4().hex[:8]}.tar"
     mp.transfer_to_vm(archive_path, cfg.vm.name, vm_archive)
     try:
+        listing = mp.exec_bash(cfg.vm.name, f"sudo tar -tf {vm_archive}", check=False)
+        if listing.returncode != 0:
+            raise RuntimeFailure(f"cannot read {archive_path.name}: {listing.stderr.strip()}")
+        member = next(
+            (
+                ln.strip()
+                for ln in listing.stdout.splitlines()
+                if ln.strip() in ("docker-compose.yml", "./docker-compose.yml")
+            ),
+            None,
+        )
+        old_compose: str | None = None
+        if member is not None:
+            old = mp.exec_bash(
+                cfg.vm.name,
+                f"sudo tar -xOf {vm_archive} --anchored {shlex.quote(member)}",
+                check=False,
+            )
+            if old.returncode != 0 or not old.stdout.strip():
+                raise RuntimeFailure(
+                    f"could not extract docker-compose.yml from {archive_path.name}; "
+                    "nothing was restored"
+                )
+            old_compose = old.stdout
         mp.exec_bash(
             cfg.vm.name,
             (
                 f"set -eu\n"
-                f"cd {cfg.paths.vm_agents_root}\n"
-                f"sudo tar -xf {vm_archive} --numeric-owner\n"
+                f"cd {shlex.quote(str(cfg.paths.vm_agents_root))}\n"
+                f"sudo tar -xf {vm_archive} --numeric-owner "
+                f"--anchored --exclude=docker-compose.yml --exclude=./docker-compose.yml\n"
             ),
         )
+        if old_compose is not None:
+            doc = compose._yaml().load(old_compose)
+            honcho_cmd.merge_blocks(doc, honcho_cmd.current_blocks(compose.read_compose_doc(cfg)))
+            compose.write_compose_atomically(cfg, doc)
     finally:
         mp.exec_in_vm(cfg.vm.name, "rm", "-f", vm_archive, check=False)
 
@@ -1020,6 +1096,7 @@ def _vm_snapshot(cfg: AgentsConfig, name: str, *, config_path: Path) -> str:
         yes=True,
         emit=False,
         config_path=config_path,
+        lock_held=True,  # upgrade holds .agents.lock around its snapshot phases
     )
 
 

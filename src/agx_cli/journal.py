@@ -105,6 +105,17 @@ class Journal:
     def complete(self) -> None:
         with contextlib.suppress(FileNotFoundError):
             self.path.unlink()
+        # the removal must survive a power cut too, or a finished op resumes
+        with contextlib.suppress(OSError):
+            dir_fd = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+
+    def save(self) -> None:
+        """Persist a change to :attr:`meta` without completing a phase."""
+        self._write()
 
     def _write(self) -> None:
         payload = {
@@ -117,8 +128,18 @@ class Journal:
         }
         tmp = self.path.parent / f"{self.path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
         try:
-            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            # fsync file and directory: a journal that a power cut can roll
+            # back (or leave empty) would resume from the wrong phase.
+            with tmp.open("w", encoding="utf-8") as f:
+                f.write(json.dumps(payload, indent=2))
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp, self.path)
+            dir_fd = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
         except Exception:
             if tmp.exists():
                 with contextlib.suppress(OSError):

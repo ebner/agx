@@ -91,19 +91,40 @@ Hermes' docker sandbox (`terminal.backend: docker`) therefore doesn't work under
 
 ### 4. Image source
 
-The CLI refuses any image whose `(registry, repo)` isn't on the explicit allowlist in `compose.py`: the agent runtimes (`nousresearch/hermes-agent`, `openclaw/openclaw`), the OpenViking memory sidecar (`volcengine/openviking`), the self-hosted Firecrawl stack (`ghcr.io/firecrawl/firecrawl`, `ghcr.io/firecrawl/playwright-service`, `ghcr.io/firecrawl/nuq-postgres`, plus `redis` and `rabbitmq`), and the in-VM inference engines (`ollama/ollama`, `ghcr.io/ggml-org/llama.cpp`). Registry-prefixed lookalikes (e.g. `ghcr.io/evil/nousresearch/hermes-agent`) are rejected by the parsed-tuple match; `repo:tag` and `repo@sha256:…` digest-pin forms are both validated. `hermes-agent.org` is rejected anywhere. New sibling services require explicit allowlist additions.
+The CLI refuses any image whose `(registry, repo)` isn't on the explicit allowlist in `compose.py`: the agent runtimes (`nousresearch/hermes-agent`, `openclaw/openclaw`), the OpenViking memory sidecar (`volcengine/openviking`), the self-hosted Firecrawl stack (`ghcr.io/firecrawl/firecrawl`, `ghcr.io/firecrawl/playwright-service`, `ghcr.io/firecrawl/nuq-postgres`, plus `redis` and `rabbitmq`), the in-VM inference engines (`ollama/ollama`, `ghcr.io/ggml-org/llama.cpp`), and the Honcho memory server (`ghcr.io/plastic-labs/honcho` for its api and deriver, `pgvector/pgvector` for its database; each role accepts only its own repository, digest-pinned). Registry-prefixed lookalikes (e.g. `ghcr.io/evil/nousresearch/hermes-agent`) are rejected by the parsed-tuple match; `repo:tag` and `repo@sha256:…` digest-pin forms are both validated. `hermes-agent.org` is rejected anywhere. New sibling services require explicit allowlist additions.
 
 ### 5. Web UI exposure
 
 Hermes' browser UI (the gateway's Webapp, or the older dashboard slot) runs inside the agent container. Inside a container it binds `0.0.0.0` to be reachable through Docker's port publishing at all, which also makes it reachable from sibling containers on the compose network. Two layers limit that: agx publishes nothing for it by default (a published port is the user's opt-in in `docker-compose.override.yml`; agx's own ports go to `127.0.0.1` in the VM), and every listener outside loopback must require sign-in. Hermes enforces the latter itself (it refuses a non-loopback bind without a sign-in provider); `agx doctor`'s `web_access` check asks each configured listener for its `/api/status` and fails when one answers without sign-in. Remote access goes through SSH port-forwarding or the VM's Tailscale node (`agx tailscale up`).
 
-### 6. Compose-file mutation
+### 6. The Honcho memory server
+
+[Honcho](/agx/how-to/honcho/) will hold what agents learn about the people they talk to, so it is
+locked down beyond the other sibling services:
+
+- **Authentication is mandatory**; `agx honcho up` checks that an unauthenticated write is refused
+  before it reports the api as up. Nothing is published outside the VM.
+- **The database is on an internal network** only the Honcho api and deriver join; agents and other
+  services can't reach it.
+- **Secrets are split by service**: the database container gets only its password; the provider
+  key and the signing secret reach only the api and deriver, through generated 0600 env files.
+- **Webhooks, telemetry, metrics, error reporting and the experimental ingest features are off**,
+  and `up` verifies inside both containers that Honcho actually loaded those settings.
+- **Backups hold everything Honcho knows about everyone.** They are written 0600 into a 0700
+  directory; treat them like the conversations themselves. A provider still sees the text Honcho
+  sends for extraction and embeddings — that is what the Zero Data Retention guardrail on the key is
+  for.
+
+Separate peers per person are attribution, not privacy: anything in an agent's Honcho workspace is
+reachable through that agent.
+
+### 7. Compose-file mutation
 
 The compose file is the CLI's, not the user's. Any external write would be overwritten on the next `agx create`/`remove`/`upgrade`. Users with legitimate customizations use `docker-compose.override.yml`, which the CLI only ever appends to (via `agx mount`), never rewrites, and which `docker compose` merges automatically.
 
 The atomic-write contract (flock + stage in project dir + `docker compose config -q` validate + same-filesystem `os.replace`) ensures partial writes never appear in the live file even on a host crash mid-mutation. `cleanup_stale_temps` sweeps temp files left by prior crashes on startup.
 
-### 7. Phase journals
+### 8. Phase journals
 
 Every multi-phase op (`create`, `remove`, `rename`, `upgrade`) writes a journal so a crash mid-op can resume cleanly. The journal contains only operation metadata (op name, agent name, completed phases) — no secrets. `doctor` warns when a journal is older than 24 hours so dangling state is visible.
 

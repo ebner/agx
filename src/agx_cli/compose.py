@@ -41,6 +41,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import Iterator, Mapping
@@ -106,6 +107,10 @@ FIRECRAWL_RABBITMQ_IMAGE_BASE: Final = "rabbitmq"
 # instead.
 OLLAMA_IMAGE_BASE: Final = "ollama/ollama"
 LLAMACPP_IMAGE_BASE: Final = "ghcr.io/ggml-org/llama.cpp"
+# Honcho memory server (``agx honcho``): api + deriver share ONE image
+# digest, the database runs pgvector. Both digest-pinned on first up.
+HONCHO_IMAGE_BASE: Final = "ghcr.io/plastic-labs/honcho"
+PGVECTOR_IMAGE_BASE: Final = "pgvector/pgvector"
 ALLOWED_IMAGE_BASES: Final = frozenset(
     {
         HERMES_IMAGE_BASE,
@@ -118,6 +123,8 @@ ALLOWED_IMAGE_BASES: Final = frozenset(
         FIRECRAWL_RABBITMQ_IMAGE_BASE,
         OLLAMA_IMAGE_BASE,
         LLAMACPP_IMAGE_BASE,
+        HONCHO_IMAGE_BASE,
+        PGVECTOR_IMAGE_BASE,
     }
 )
 
@@ -439,6 +446,32 @@ def await_vm_view(cfg: AgentsConfig, host_path: Path) -> None:
                 "(shared-folder caching); if the change doesn't take effect, re-run the command"
             )
             return
+        time.sleep(0.2)
+
+
+def require_vm_view(cfg: AgentsConfig, host_path: Path) -> None:
+    """Strict :func:`await_vm_view`: raise instead of warning when the VM
+    does not see ``host_path``'s current content within the timeout.
+
+    For files whose stale copy must never be used (Honcho's env and config
+    generations): starting a container on an old secret or config is worse
+    than refusing."""
+    if cfg.vm.backend not in ("multipass", "libvirt") or cfg.paths.data_dir_in_vm:
+        return
+    rel = host_path.relative_to(cfg.paths.host_data_dir)
+    want = hashlib.sha256(host_path.read_bytes()).hexdigest()
+    vm_path = f"{cfg.paths.vm_agents_root}/{rel.as_posix()}"
+    deadline = time.monotonic() + VM_VIEW_TIMEOUT_S
+    while True:
+        res = mp.exec_in_vm(cfg.vm.name, "sha256sum", vm_path, check=False)
+        got = res.stdout.split()[0] if res.returncode == 0 and res.stdout.split() else None
+        if got == want:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeFailure(
+                f"the VM does not see the current {vm_path} (read as the VM user) after "
+                f"{VM_VIEW_TIMEOUT_S:.0f}s; refusing to start on a stale or unreadable copy"
+            )
         time.sleep(0.2)
 
 
@@ -998,6 +1031,235 @@ def firecrawl_service_fragments(
             "mem_limit": "512m",
         },
     }
+
+
+# ---------- honcho ----------
+
+HONCHO_SERVICES: Final = ("honcho-db", "honcho-api", "honcho-deriver")
+# Top-level network only the honcho services join. ``internal: true``: no
+# route out, so the database is reachable from honcho-api/-deriver only.
+# The name can't collide with an agent: agent names are lowercase
+# ``[a-z0-9-]`` and never start with ``agx-`` networks (agx writes no others).
+HONCHO_NETWORK: Final = "agx-honcho-internal"
+HONCHO_DB_USER: Final = "honcho"
+HONCHO_DB_NAME: Final = "honcho"
+_SHA256_REF = re.compile(r"^(?P<repo>[^@\s]+)@sha256:[0-9a-f]{64}$")
+
+
+def validate_honcho_pin(role: str, ref: str) -> str:
+    """``ref`` must be a digest pin of the image the role requires
+    (``app`` = Honcho, ``db`` = pgvector). Returns the ref."""
+    want = {"app": HONCHO_IMAGE_BASE, "db": PGVECTOR_IMAGE_BASE}.get(role)
+    if want is None:
+        raise UserError(f"unknown honcho image role {role!r}")
+    m = _SHA256_REF.match(ref)
+    if not m or m.group("repo") != want:
+        raise UserError(f"honcho {role} image must be {want}@sha256:<digest>, got {ref!r}")
+    validate_image_ref(ref)
+    return ref
+
+
+def honcho_service_fragments(
+    *,
+    images: Mapping[str, str],
+    cluster_dir: str,
+    config_file: str,
+    api_env_file: str,
+    db_env_file: str,
+    pids_limit: int,
+) -> dict[str, dict[str, Any]]:
+    """Compose blocks for the three honcho services.
+
+    Paths are relative to ``honcho/`` in the project dir. Binds use long
+    syntax with ``create_host_path: false``: a missing source (share not
+    mounted, cluster dir gone) makes the container fail to start instead
+    of Docker creating an empty directory that Postgres would initialise
+    as a brand-new database. The api only serves (no migrations at
+    container start); agx runs migrations in its journaled jobs.
+    """
+    app = validate_honcho_pin("app", images["app"])
+    db = validate_honcho_pin("db", images["db"])
+    config_bind = {
+        "type": "bind",
+        "source": f"./honcho/{config_file}",
+        "target": "/app/config.toml",
+        "read_only": True,
+        "bind": {"create_host_path": False},
+    }
+    app_env = {"PYTHON_DOTENV_DISABLED": "1"}
+    return {
+        "honcho-db": {
+            "image": db,
+            "restart": "unless-stopped",
+            "env_file": [f"./honcho/{db_env_file}"],
+            "volumes": [
+                {
+                    "type": "bind",
+                    "source": f"./honcho/postgres/{cluster_dir}",
+                    "target": "/var/lib/postgresql/data",
+                    "bind": {"create_host_path": False},
+                }
+            ],
+            "networks": [HONCHO_NETWORK],
+            "healthcheck": {
+                # TCP: on first start the image runs a socket-only temporary
+                # server for initialisation that would already look ready
+                "test": [
+                    "CMD",
+                    "pg_isready",
+                    "-h",
+                    "127.0.0.1",
+                    "-U",
+                    HONCHO_DB_USER,
+                    "-d",
+                    HONCHO_DB_NAME,
+                ],
+                "interval": "5s",
+                "timeout": "5s",
+                "retries": 12,
+            },
+            "mem_limit": "1g",
+            "pids_limit": min(pids_limit, 1024),
+        },
+        "honcho-api": {
+            "image": app,
+            "restart": "unless-stopped",
+            "entrypoint": [
+                "/app/.venv/bin/fastapi",
+                "run",
+                "--host",
+                "0.0.0.0",
+                "--workers",
+                "1",
+                "src/main.py",
+            ],
+            "env_file": [f"./honcho/{api_env_file}"],
+            "environment": dict(app_env),
+            "volumes": [dict(config_bind)],
+            "networks": ["default", HONCHO_NETWORK],
+            "depends_on": {"honcho-db": {"condition": "service_healthy"}},
+            "healthcheck": {
+                "test": [
+                    "CMD",
+                    "/app/.venv/bin/python",
+                    "-c",
+                    "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4)",
+                ],
+                "interval": "10s",
+                "timeout": "5s",
+                "retries": 6,
+            },
+            "mem_limit": "1g",
+            "pids_limit": pids_limit,
+        },
+        "honcho-deriver": {
+            "image": app,
+            "restart": "unless-stopped",
+            "entrypoint": ["/app/.venv/bin/python", "-m", "src.deriver"],
+            "env_file": [f"./honcho/{api_env_file}"],
+            "environment": dict(app_env),
+            "volumes": [dict(config_bind)],
+            "networks": ["default", HONCHO_NETWORK],
+            "depends_on": {"honcho-db": {"condition": "service_healthy"}},
+            "mem_limit": "1g",
+            "pids_limit": pids_limit,
+        },
+    }
+
+
+def set_honcho_blocks(doc: Any, fragments: Mapping[str, Mapping[str, Any]]) -> None:
+    """Write the honcho services + internal network into ``doc`` in place.
+    Touches only agx's own keys; refuses a foreign network of the same name."""
+    services = doc.setdefault("services", {})
+    for name, frag in fragments.items():
+        if name not in HONCHO_SERVICES:
+            raise UserError(f"not a honcho service: {name!r}")
+        services[name] = dict(frag)
+    networks = doc.get("networks")
+    if networks is None:
+        doc["networks"] = {HONCHO_NETWORK: {"internal": True}}
+        return
+    existing = networks.get(HONCHO_NETWORK)
+    if existing is not None and dict(existing) != {"internal": True}:
+        raise UserError(
+            f"docker-compose.yml already defines a network {HONCHO_NETWORK!r} that agx did not "
+            "write; rename or remove it first"
+        )
+    networks[HONCHO_NETWORK] = {"internal": True}
+
+
+def remove_honcho_blocks(doc: Any) -> None:
+    """Remove the honcho services, and the internal network if nothing else
+    in ``doc`` references it."""
+    services = doc.get("services") or {}
+    for name in HONCHO_SERVICES:
+        services.pop(name, None)
+    networks = doc.get("networks")
+    if networks is None or HONCHO_NETWORK not in networks:
+        return
+    if HONCHO_NETWORK in dump_compose({"services": services}):
+        return
+    del networks[HONCHO_NETWORK]
+    if not networks:
+        del doc["networks"]
+
+
+def _service_refs(block: Any) -> tuple[set[str], set[str]]:
+    """(services, networks) a compose service block names: depends_on,
+    links, network_mode/ipc/pid ``service:<x>``, volumes_from, extends and
+    networks. Exact names, never substrings."""
+    services: set[str] = set()
+    networks: set[str] = set()
+    if not isinstance(block, Mapping):
+        return services, networks
+    dep = block.get("depends_on")
+    if isinstance(dep, Mapping):
+        services.update(str(k) for k in dep)
+    elif isinstance(dep, list):
+        services.update(str(x) for x in dep)
+    for link in block.get("links") or []:
+        services.add(str(link).split(":", 1)[0])
+    for key in ("network_mode", "ipc", "pid"):
+        val = str(block.get(key) or "")
+        if val.startswith("service:"):
+            services.add(val.removeprefix("service:"))
+    for vf in block.get("volumes_from") or []:
+        name = str(vf).split(":", 1)[0]
+        if not name.startswith("container"):
+            services.add(name)
+    ext = block.get("extends")
+    if isinstance(ext, Mapping) and ext.get("service"):
+        services.add(str(ext["service"]))
+    elif isinstance(ext, str):
+        services.add(ext)
+    nets = block.get("networks")
+    if isinstance(nets, Mapping):
+        networks.update(str(k) for k in nets)
+    elif isinstance(nets, list):
+        networks.update(str(x) for x in nets)
+    return services, networks
+
+
+def honcho_override_conflicts(override_doc: Any) -> list[str]:
+    """Places where ``docker-compose.override.yml`` reaches into the honcho
+    stack: a block for a honcho service, a reference to the internal
+    network, or a dependency on a honcho service. Rule 10 keeps the override
+    sacred, so agx refuses instead of editing it."""
+    found: list[str] = []
+    services = (override_doc or {}).get("services") or {}
+    for name, block in services.items():
+        if name in HONCHO_SERVICES:
+            found.append(f"services.{name}")
+            continue
+        refs, nets = _service_refs(block)
+        if HONCHO_NETWORK in nets:
+            found.append(f"services.{name}: joins network {HONCHO_NETWORK}")
+        for svc in sorted(refs & set(HONCHO_SERVICES)):
+            found.append(f"services.{name}: references {svc}")
+    networks = (override_doc or {}).get("networks") or {}
+    if HONCHO_NETWORK in networks:
+        found.append(f"networks.{HONCHO_NETWORK}")
+    return found
 
 
 def is_firecrawl_service(svc_name: str) -> bool:
