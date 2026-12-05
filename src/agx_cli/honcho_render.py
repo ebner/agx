@@ -239,6 +239,13 @@ def render_config_toml(h: HonchoConfig) -> str:
 PROBE_SCRIPT: Final = r"""
 import json
 from src.config import settings as s
+def g(obj, *path):
+    # settings an older Honcho doesn't have yet read as None (feature absent)
+    for p in path:
+        obj = getattr(obj, p, None)
+        if obj is None:
+            return None
+    return obj
 def mc(m):
     o = m.overrides
     return {"transport": m.transport, "model": m.model, "base_url": (o.base_url or "").rstrip("/"),
@@ -260,8 +267,8 @@ out["_security"] = {
     "use_auth": s.AUTH.USE_AUTH, "jwt_set": bool(s.AUTH.JWT_SECRET),
     "webhook_limit": s.WEBHOOK.MAX_WORKSPACE_LIMIT, "telemetry": s.TELEMETRY.ENABLED,
     "metrics": s.METRICS.ENABLED, "sentry": s.SENTRY.ENABLED, "cache": s.CACHE.ENABLED,
-    "auto_workspaces": s.EXPERIMENTAL.AUTO_WORKSPACES_ENABLED,
-    "organizer_model": s.ORGANIZER.MODEL_ENABLED, "vector_store": s.VECTOR_STORE.TYPE,
+    "auto_workspaces": g(s, "EXPERIMENTAL", "AUTO_WORKSPACES_ENABLED"),
+    "organizer_model": g(s, "ORGANIZER", "MODEL_ENABLED"), "vector_store": s.VECTOR_STORE.TYPE,
     "openai_key_set": bool(s.LLM.OPENAI_API_KEY), "anthropic_key_set": bool(s.LLM.ANTHROPIC_API_KEY),
 }
 print("AGX_PROBE:" + json.dumps(out, sort_keys=True))
@@ -281,6 +288,10 @@ _EXPECTED_SECURITY: Final = {
     "openai_key_set": True,
     "anthropic_key_set": False,
 }
+
+
+# Introduced in Honcho v3.8.0 (experimental ingest, organizer model).
+_ABSENT_IS_OFF: Final = frozenset({"auto_workspaces", "organizer_model"})
 
 
 def parse_probe(stdout: str) -> dict[str, Any] | None:
@@ -327,6 +338,10 @@ def compare_probe(h: HonchoConfig, resolved: dict[str, Any]) -> list[str]:
         problems.append("_security: missing from the resolved config")
     else:
         for key, value in _EXPECTED_SECURITY.items():
-            if sec.get(key) != value:
-                problems.append(f"security.{key}: {sec.get(key)!r} (want {value!r})")
+            got = sec.get(key)
+            # a feature the running Honcho version doesn't have is as good as off
+            if got is None and key in _ABSENT_IS_OFF:
+                continue
+            if got != value:
+                problems.append(f"security.{key}: {got!r} (want {value!r})")
     return problems

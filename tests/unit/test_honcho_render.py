@@ -145,3 +145,14 @@ def test_parse_probe_rejects_garbage() -> None:
     assert r.parse_probe("no marker here") is None
     assert r.parse_probe("AGX_PROBE:{not json") is None
     assert r.parse_probe("noise\nAGX_PROBE:[1,2]") is None
+
+
+def test_probe_tolerates_features_an_older_honcho_lacks() -> None:
+    resolved = _probe()
+    resolved["_security"]["auto_workspaces"] = None  # v3.7.0 has no EXPERIMENTAL settings
+    resolved["_security"]["organizer_model"] = None
+    assert r.compare_probe(HonchoConfig(), resolved) == []
+    resolved["_security"]["organizer_model"] = True
+    assert r.compare_probe(HonchoConfig(), resolved) == [
+        "security.organizer_model: True (want False)"
+    ]

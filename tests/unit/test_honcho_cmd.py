@@ -77,6 +77,13 @@ class FakeVM:
             return _r()
         if argv[0] == "findmnt":
             return _r("/\n")
+        if argv[:3] == ("docker", "network", "ls"):
+            return _r("net123\n")
+        if argv[:3] == ("docker", "network", "inspect"):
+            return _r("0\n")
+        if argv[:3] == ("docker", "network", "rm"):
+            self.network_removed = True
+            return _r()
         if argv[:2] == ("sudo", "rm"):
             import shutil
 
@@ -535,6 +542,8 @@ def test_destroy_backs_up_and_keeps_secrets(
     assert not set(compose.HONCHO_SERVICES) & set(doc["services"])
     assert "networks" not in doc
     assert honcho_cmd.list_generations(cfg)[-1]["kind"] == "pre-destroy"
+    assert getattr(fake, "network_removed", False)
+    assert stat.S_IMODE(honcho_cmd.backups_dir(cfg).stat().st_mode) == 0o700
 
 
 def test_destroy_purge_without_backup(cfg: AgentsConfig, config_path: Path, fake: FakeVM) -> None:
@@ -544,6 +553,7 @@ def test_destroy_purge_without_backup(cfg: AgentsConfig, config_path: Path, fake
     assert out["final_backup"] is None
     assert not honcho_cmd._secrets_path(cfg).exists()
     assert honcho_cmd.list_generations(cfg) == []
+    assert not honcho_cmd.stack_dir(cfg).exists()
 
 
 # ---------------------------------------------------------------- state

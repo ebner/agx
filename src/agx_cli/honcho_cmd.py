@@ -1153,6 +1153,7 @@ def backup_locked(cfg: AgentsConfig, *, kind: str, scratch: bool = False) -> dic
             staging.chmod(0o600)
             if hashlib.sha256(staging.read_bytes()).hexdigest() != digest:
                 raise RuntimeFailure("the dump changed in transit (checksum mismatch)")
+            secretfile.ensure_private_dir(backups_dir(cfg))  # dumps hold every memory
             secretfile.ensure_private_dir(partial)
             final_dump = partial / "honcho.dump"
             staging.replace(final_dump)
@@ -1527,14 +1528,40 @@ def destroy(
         for pattern in ("config-*.toml", "api-*.env", "db-*.env"):
             for p in stack_dir(cfg).glob(pattern):
                 p.unlink(missing_ok=True)
+        _remove_runtime_network(cfg)
         if purge:
             _secrets_path(cfg).unlink(missing_ok=True)
+            if stack_dir(cfg).is_dir() and not any(stack_dir(cfg).iterdir()):
+                stack_dir(cfg).rmdir()
         _state_path(cfg).unlink(missing_ok=True)
         journal.advance("deleted")
         journal.complete()
     payload = {"destroyed": True, "final_backup": final, "secrets_kept": not purge}
     ui.emit(payload, human="honcho: destroyed" + (f" (final backup {final})" if final else ""))
     return payload
+
+
+def _remove_runtime_network(cfg: AgentsConfig) -> None:
+    """``compose rm`` leaves networks behind: remove the Docker network compose
+    created for the internal key (matched by its compose label), unless
+    something is still attached to it."""
+    res = _vm(
+        cfg,
+        "docker",
+        "network",
+        "ls",
+        "-q",
+        "--filter",
+        f"label=com.docker.compose.network={compose.HONCHO_NETWORK}",
+    )
+    for net_id in (res.stdout or "").split():
+        attached = _vm(
+            cfg, "docker", "network", "inspect", net_id, "--format", "{{len .Containers}}"
+        )
+        if (attached.stdout or "").strip() == "0":
+            _vm(cfg, "docker", "network", "rm", net_id)
+        else:
+            ui.warn(f"Docker network {net_id} still has containers attached; left in place")
 
 
 def _delete_postgres_dir(cfg: AgentsConfig) -> None:
