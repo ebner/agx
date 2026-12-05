@@ -265,12 +265,15 @@ def export_all(
                 ui.progress(f"exported {name!r} -> {archive}")
                 archives.append(archive)
     honcho_gen: str | None = None
+    honcho_path: str | None = None
     if honcho_cmd.read_state(cfg).get("initialized"):
         try:
-            honcho_gen = honcho_cmd.backup(kind="routine", config_path=config_path, emit=False)[
-                "generation"
-            ]
-            ui.progress(f"backed up honcho -> backups/honcho/{honcho_gen}")
+            # Always backups/honcho/, also with --to: a generation restores
+            # only next to this deployment's honcho/secrets.json, and its
+            # retention (keep_backups) is counted there.
+            b = honcho_cmd.backup(kind="routine", config_path=config_path, emit=False)
+            honcho_gen, honcho_path = b["generation"], b["path"]
+            ui.progress(f"backed up honcho -> {honcho_path}")
         except Exception as e:
             failures.append(f"honcho: {e}")
             ui.warn(f"honcho backup failed: {e}")
@@ -282,12 +285,13 @@ def export_all(
     if emit:
         lines = [f"exported -> {p}" for p in archives]
         if honcho_gen:
-            lines.append(f"honcho -> backups/honcho/{honcho_gen}")
+            lines.append(f"honcho -> {honcho_path}")
         ui.emit(
             {
                 "exported": [str(p) for p in archives],
                 "count": len(archives),
                 "honcho_backup": honcho_gen,
+                "honcho_backup_path": honcho_path,
             },
             human="\n".join(lines) if lines else "no agents to export",
         )

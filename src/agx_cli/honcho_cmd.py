@@ -12,9 +12,12 @@ Design rules (plan + reviews, see AGENTS.md "Honcho"):
 - **One lock.** Every mutation holds ``.agents.lock`` for its whole run
   (``_locked`` helpers for callers that already hold it).
 - **Journaled.** ``up``, ``backup``, ``restore``, ``upgrade`` and
-  ``destroy`` write a phase journal (op ``honcho-*``, name = VM name);
-  a re-run resumes, and re-checks the live state instead of trusting the
-  recorded phase.
+  ``destroy`` write a phase journal (op ``honcho-*``, name = VM name).
+  Every entry point first runs :func:`recover_pending`: an interrupted
+  backup is discarded, an interrupted restore is rolled back (the old
+  database was never touched), an interrupted upgrade is recorded as
+  failed. ``up`` and ``destroy`` resume. Commit points are checked against
+  the state file, not the recorded phase.
 - **Fail closed.** A corrupt state or secrets file is an error, never
   "not installed". An initialised deployment whose cluster directory is
   missing, empty or a different cluster refuses to start.
@@ -28,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import secrets as secrets_mod
 import shlex
@@ -42,7 +46,7 @@ from agx_cli import compose, compose_runner, honcho_render, mp, secretfile, ui
 from agx_cli import config as cfg_mod
 from agx_cli.config import AgentsConfig
 from agx_cli.errors import RuntimeFailure, UserError
-from agx_cli.journal import Journal
+from agx_cli.journal import JOURNAL_DIR_NAME, Journal
 
 STATE_FILE: Final = ".honcho-state.json"
 STACK_DIR: Final = "honcho"
@@ -53,7 +57,8 @@ API_URL_IN_VM: Final = "http://honcho-api:8000"
 STATE_VERSION: Final = 1
 
 UP_OP: Final = "honcho-up"
-UP_PHASES: Final = ["pins", "secrets", "rendered", "storage", "db", "schema", "api", "deriver"]
+# deriver before api: nothing reaches Honcho before the last check passed
+UP_PHASES: Final = ["pins", "secrets", "rendered", "storage", "db", "schema", "deriver", "api"]
 _JOURNAL_OPS: Final = (
     "honcho-up",
     "honcho-backup",
@@ -122,12 +127,32 @@ def is_installed(cfg: AgentsConfig) -> bool:
     return any(s in services for s in compose.HONCHO_SERVICES)
 
 
-def pending_journal(cfg: AgentsConfig) -> Journal | None:
+def honcho_journals(cfg: AgentsConfig) -> list[Journal]:
+    """Every pending Honcho journal, oldest first. Unlike
+    ``Journal.find_resumable`` an unreadable one raises: skipping it would
+    hide exactly the interrupted operation recovery must deal with."""
+    d = cfg.paths.host_data_dir / JOURNAL_DIR_NAME
+    out: list[Journal] = []
+    if not d.is_dir():
+        return out
     for op in _JOURNAL_OPS:
-        j = Journal.find_resumable(cfg.paths.host_data_dir, op, cfg.vm.name)
-        if j is not None:
-            return j
-    return None
+        for p in sorted(d.glob(f"{op}-{cfg.vm.name}-*.json")):
+            try:
+                j = Journal.load(p)
+            except (ValueError, KeyError, TypeError, OSError) as e:
+                raise UserError(
+                    f"the journal {p} is unreadable ({type(e).__name__}); agx won't guess what the "
+                    "interrupted Honcho operation did. Check `agx honcho status`, then move the "
+                    "file away."
+                ) from e
+            if j.op == op and j.name == cfg.vm.name:
+                out.append(j)
+    return sorted(out, key=lambda j: j.started_at)
+
+
+def pending_journal(cfg: AgentsConfig) -> Journal | None:
+    js = honcho_journals(cfg)
+    return js[0] if js else None
 
 
 # ---------------------------------------------------------------- secrets
@@ -260,13 +285,31 @@ def _compose_stdin(cfg: AgentsConfig, data: bytes, *args: str) -> mp.MpResult:
     )
 
 
+def _docker_stdin(cfg: AgentsConfig, data: bytes, *args: str) -> mp.MpResult:
+    return mp.exec_in_vm_with_stdin(cfg.vm.name, "docker", *args, input_bytes=data, check=False)
+
+
 def _sh(cfg: AgentsConfig, script: str) -> mp.MpResult:
     return mp.exec_bash(cfg.vm.name, script, check=False, timeout=3600)
 
 
+_REDACT_RES: Final = (
+    re.compile(r"(postgresql(?:\+\w+)?://[^:/\s]+:)[^@\s]+@"),
+    re.compile(r"\b(sk-[A-Za-z0-9_-]{6})[A-Za-z0-9_-]+"),
+    re.compile(r"(input_value=)[^\s,)]+"),
+)
+
+
+def redact(text: str) -> str:
+    """Strip credentials from upstream text before it reaches an error or output."""
+    for rx in _REDACT_RES:
+        text = rx.sub(r"\1<redacted>", text)
+    return text
+
+
 def _need(res: mp.MpResult, what: str) -> mp.MpResult:
     if res.returncode != 0:
-        detail = (res.stderr or "").strip().splitlines()[-3:]
+        detail = redact((res.stderr or "").strip()).splitlines()[-3:]
         raise RuntimeFailure(f"{what} failed: {' | '.join(detail) or f'exit {res.returncode}'}")
     return res
 
@@ -292,7 +335,21 @@ def _check_supported(cfg: AgentsConfig) -> None:
         raise UserError("vm_runtime not initialised — run `agx vm init` first")
 
 
-def _preflight(cfg: AgentsConfig, state: dict[str, Any]) -> None:
+def _check_override(cfg: AgentsConfig) -> None:
+    conflicts = compose.honcho_override_conflicts(compose.read_override_doc(cfg))
+    if conflicts:
+        raise UserError(
+            "docker-compose.override.yml reaches into the Honcho stack; agx never edits that "
+            "file, so remove these entries first:\n  " + "\n  ".join(conflicts)
+        )
+
+
+def _preflight(
+    cfg: AgentsConfig, state: dict[str, Any], *, allow_failed_upgrade: bool = False
+) -> None:
+    """Checks every start path runs (up, upgrade, restore, snapshot/rebuild
+    re-up). ``allow_failed_upgrade``: upgrade (a forward retry) and restore
+    (the remedy) may run after a failed upgrade; nothing else may."""
     _check_supported(cfg)
     services = compose.read_compose_doc(cfg).get("services") or {}
     if "honcho" in services or (cfg.paths.host_data_dir / "honcho" / ".env").exists():
@@ -300,14 +357,10 @@ def _preflight(cfg: AgentsConfig, state: dict[str, Any]) -> None:
             "an agent named 'honcho' exists; its data dir would collide with the Honcho stack. "
             "Rename it first (`agx rename honcho <new-name>`)."
         )
-    conflicts = compose.honcho_override_conflicts(compose.read_override_doc(cfg))
-    if conflicts:
-        raise UserError(
-            "docker-compose.override.yml reaches into the Honcho stack; agx never edits that "
-            "file, so remove these entries first:\n  " + "\n  ".join(conflicts)
-        )
+    _check_override(cfg)
+    _guard_lost_state(cfg, state)
     failed = state.get("failed_upgrade")
-    if failed:
+    if failed and not allow_failed_upgrade:
         raise UserError(
             "the last Honcho upgrade failed and the database may be partly migrated; restore the "
             f"pre-upgrade backup first: `agx honcho restore {failed['generation']}`"
@@ -438,6 +491,7 @@ def _prepare_storage(cfg: AgentsConfig, state: dict[str, Any]) -> str:
                 "deployment was initialised. Refusing to start an empty database in its place. "
                 "Restore it (`agx honcho restore <generation>`) or bring the directory back."
             )
+        _check_cluster_offline(cfg, state, cluster)
         return cluster
     cluster = cluster or new_cluster_dir()
     status = cluster_dir_status(cfg, cluster)
@@ -450,6 +504,106 @@ def _prepare_storage(cfg: AgentsConfig, state: dict[str, Any]) -> str:
             "start; remove it (`agx honcho destroy --purge`) and run `agx honcho up` again"
         )
     return cluster
+
+
+def _check_cluster_offline(cfg: AgentsConfig, state: dict[str, Any], cluster: str) -> None:
+    """Before the database starts writable: the directory holds the recorded
+    cluster (system identifier, Postgres major), read with a throwaway
+    read-only container. Repairs ownership once when a new VM maps the
+    container's postgres user to a different subuid (after a rebuild)."""
+    images = _validated_images(state) or {}
+    image = images.get("db")
+    rec = state.get("cluster") or {}
+    if not image or not rec.get("system_identifier"):
+        return
+    vm_dir = _vm_path(cfg, postgres_dir(cfg) / _check_cluster_name(cluster))
+    major = (_sh(cfg, f"sudo cat {shlex.quote(vm_dir + '/PG_VERSION')}").stdout or "").strip()
+    if rec.get("pg_major") and major != str(rec["pg_major"]):
+        raise UserError(
+            f"honcho/postgres/{cluster} is a Postgres {major or '?'} cluster, but this deployment "
+            f"runs Postgres {rec['pg_major']}; refusing to start it"
+        )
+
+    def read() -> mp.MpResult:
+        return _vm(
+            cfg,
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "-u",
+            "postgres",
+            "-v",
+            f"{vm_dir}:/var/lib/postgresql/data:ro",
+            "--entrypoint",
+            "pg_controldata",
+            image,
+            "-D",
+            "/var/lib/postgresql/data",
+        )
+
+    res = read()
+    if res.returncode != 0 and "ermission denied" in (res.stderr or ""):
+        _repair_ownership(cfg, image, vm_dir)
+        res = read()
+    sysid = _parse_sysid(_need(res, "reading the database cluster offline").stdout or "")
+    if sysid != rec["system_identifier"]:
+        raise UserError(
+            f"honcho/postgres/{cluster} holds a different database cluster than this deployment "
+            "recorded; refusing to start it. Restore the right directory or a backup generation."
+        )
+
+
+def _repair_ownership(cfg: AgentsConfig, image: str, vm_dir: str) -> None:
+    """Give the cluster to the subuid the CURRENT VM maps the image's postgres
+    user to (guest root; container root can't, see the split-privilege rule)."""
+    uid_in = (
+        _vm(cfg, "docker", "run", "--rm", "--entrypoint", "id", image, "-u", "postgres").stdout
+        or ""
+    ).strip()
+    gid_in = (
+        _vm(cfg, "docker", "run", "--rm", "--entrypoint", "id", image, "-g", "postgres").stdout
+        or ""
+    ).strip()
+    base_u = (_sh(cfg, "awk -F: '$1==\"ubuntu\"{print $2; exit}' /etc/subuid").stdout or "").strip()
+    base_g = (_sh(cfg, "awk -F: '$1==\"ubuntu\"{print $2; exit}' /etc/subgid").stdout or "").strip()
+    if not (uid_in.isdigit() and gid_in.isdigit() and base_u.isdigit() and base_g.isdigit()):
+        raise RuntimeFailure("could not determine the subuid for Honcho's postgres user")
+    uid, gid = int(base_u) + int(uid_in) - 1, int(base_g) + int(gid_in) - 1
+    ui.warn(f"honcho: the database files belong to another subuid; handing them to {uid}:{gid}")
+    _need(
+        _vm(cfg, "sudo", "chown", "-R", f"{uid}:{gid}", "--", vm_dir),
+        "fixing the cluster ownership",
+    )
+
+
+def _guard_lost_state(cfg: AgentsConfig, state: dict[str, Any]) -> None:
+    """No state file, but Honcho blocks in compose or database directories on
+    disk: the state was lost. Never treat that as a fresh install."""
+    if state:
+        return
+    services = compose.read_compose_doc(cfg).get("services") or {}
+    clusters = _cluster_dirs(cfg)
+    if any(s in services for s in compose.HONCHO_SERVICES) or clusters:
+        raise UserError(
+            f"{STATE_FILE} is missing although Honcho data exists"
+            + (f" (honcho/postgres/{', '.join(clusters)})" if clusters else "")
+            + ". Restore the file from your host backup; agx won't start or delete a database it "
+            "can't identify."
+        )
+
+
+def _check_compose_bind(cfg: AgentsConfig, state: dict[str, Any]) -> None:
+    """honcho-db in the effective compose must mount the cluster the state names."""
+    cluster = (state.get("cluster") or {}).get("dir")
+    svc = (compose.read_compose_doc(cfg).get("services") or {}).get("honcho-db") or {}
+    sources = [str(v.get("source", "")) for v in svc.get("volumes") or [] if isinstance(v, dict)]
+    if not cluster or f"./honcho/postgres/{cluster}" not in sources:
+        raise UserError(
+            "the compose file's honcho-db does not mount the database the state file names; "
+            "run `agx honcho up` to re-render it"
+        )
 
 
 def _await_vm_dir(cfg: AgentsConfig, path: Path) -> None:
@@ -530,36 +684,36 @@ _PSQL = (
 )
 
 
-def db_sql(cfg: AgentsConfig, sql: str) -> str:
-    """Run ``sql`` in honcho-db with the app credentials over TCP. The password
-    comes from the container's own env (never argv)."""
-    res = _compose_stdin(cfg, sql.encode("utf-8"), "exec", "-T", "honcho-db", "sh", "-c", _PSQL)
+def db_sql(cfg: AgentsConfig, sql: str, *, container: str | None = None) -> str:
+    """Run ``sql`` with the app credentials over TCP, in honcho-db or in the
+    temporary restore ``container``. The password comes from the container's
+    own env (never argv)."""
+    data = sql.encode("utf-8")
+    if container:
+        res = _docker_stdin(cfg, data, "exec", "-i", container, "sh", "-c", _PSQL)
+    else:
+        res = _compose_stdin(cfg, data, "exec", "-T", "honcho-db", "sh", "-c", _PSQL)
     return _need(res, "SQL in honcho-db").stdout or ""
 
 
-def _system_identifier(cfg: AgentsConfig) -> str:
-    res = _need(
-        _compose(
-            cfg,
-            "exec",
-            "-T",
-            "-u",
-            "postgres",
-            "honcho-db",
-            "pg_controldata",
-            "-D",
-            "/var/lib/postgresql/data",
-        ),
-        "pg_controldata",
-    )
-    m = re.search(r"Database system identifier:\s*(\d+)", res.stdout or "")
+def _parse_sysid(text: str) -> str:
+    m = re.search(r"Database system identifier:\s*(\d+)", text or "")
     if not m:
         raise RuntimeFailure("could not read the database system identifier")
     return m.group(1)
 
 
-def _pg_major(cfg: AgentsConfig) -> str:
-    return db_sql(cfg, "show server_version_num;").strip()[:2]
+def _system_identifier(cfg: AgentsConfig, *, container: str | None = None) -> str:
+    args = ("pg_controldata", "-D", "/var/lib/postgresql/data")
+    if container:
+        res = _vm(cfg, "docker", "exec", "-u", "postgres", container, *args)
+    else:
+        res = _compose(cfg, "exec", "-T", "-u", "postgres", "honcho-db", *args)
+    return _parse_sysid(_need(res, "pg_controldata").stdout or "")
+
+
+def _pg_major(cfg: AgentsConfig, *, container: str | None = None) -> str:
+    return db_sql(cfg, "show server_version_num;", container=container).strip()[:2]
 
 
 def _ensure_extensions(cfg: AgentsConfig) -> None:
@@ -570,7 +724,7 @@ def _ensure_extensions(cfg: AgentsConfig) -> None:
     )
 
 
-def schema_report(cfg: AgentsConfig) -> dict[str, Any]:
+def schema_report(cfg: AgentsConfig, *, container: str | None = None) -> dict[str, Any]:
     """Alembic revision, the dims of both vector columns, and whether both
     HNSW indexes exist."""
     out = db_sql(
@@ -582,6 +736,7 @@ def schema_report(cfg: AgentsConfig) -> dict[str, Any]:
         " where a.attname='embedding' and c.relname in ('documents','message_embeddings');"
         "select count(*) from pg_indexes where indexname in"
         " ('ix_documents_embedding_hnsw','ix_message_embeddings_embedding_hnsw');",
+        container=container,
     )
     lines = [ln for ln in out.splitlines() if ln.strip()]
     if len(lines) != 3:
@@ -703,15 +858,144 @@ def up(
 
 def up_locked(cfg: AgentsConfig, *, lock_held: bool) -> dict[str, Any]:
     with _maybe_lock(cfg, lock_held):
+        _check_supported(cfg)
+        recover_pending(cfg)
         state = read_state(cfg)
         _preflight(cfg, state)
-        other = pending_journal(cfg)
-        if other is not None and other.op != UP_OP:
-            raise UserError(
-                f"an interrupted `{other.op.replace('-', ' ', 1)}` is pending; re-run it first"
-            )
+        _refuse_pending(cfg, allow=UP_OP)
         journal = _up_journal(cfg)
         return _run_up(cfg, state, journal)
+
+
+def _refuse_pending(cfg: AgentsConfig, *, allow: str | tuple[str, ...] = ()) -> None:
+    """After :func:`recover_pending` only ``up`` and ``destroy`` journals can
+    remain (both resume); refuse every operation they don't ``allow``."""
+    allowed = (allow,) if isinstance(allow, str) else allow
+    for j in honcho_journals(cfg):
+        if j.op not in allowed:
+            verb = "agx honcho " + j.op.removeprefix("honcho-")
+            raise UserError(f"an interrupted `{verb}` is pending; run it again to finish it first")
+
+
+# ---------------------------------------------------------------- recovery
+
+
+def recover_pending(cfg: AgentsConfig) -> None:
+    """Settle interrupted operations (Ctrl-C, SIGKILL, power loss). Caller
+    holds ``.agents.lock``, so no journal found here belongs to a live run.
+
+    - backup: discard the unfinished generation;
+    - restore: roll back (the candidate ran in a throwaway container; the
+      old database was never touched) unless the state file already names
+      the new cluster (= it committed);
+    - upgrade: record it as failed when the state still carries the
+      in-progress marker (the database may be partly migrated);
+    - up and destroy: left alone, they resume.
+    """
+    _sweep_partials(cfg)
+    for j in honcho_journals(cfg):
+        if j.op == BACKUP_OP:
+            gen = str(j.meta.get("gen") or "")
+            if gen and _GEN_RE.fullmatch(gen):
+                _remove_tree(backups_dir(cfg) / f".{gen}.partial")
+                _sh(cfg, f"rm -rf {shlex.quote(_vm_tmp(gen))}")
+            j.complete()
+        elif j.op == RESTORE_OP:
+            _recover_restore(cfg, j)
+        elif j.op == UPGRADE_OP:
+            _recover_upgrade(cfg, j)
+
+
+def _remove_tree(d: Path) -> None:
+    """Delete a directory agx wrote itself (flat: backup generation files)."""
+    if not d.is_dir():
+        return
+    for p in d.iterdir():
+        p.unlink()
+    d.rmdir()
+
+
+def _sweep_partials(cfg: AgentsConfig) -> None:
+    """Unfinished backup leftovers. Only ever called with the lock held, when
+    no backup can be running."""
+    d = backups_dir(cfg)
+    if d.is_dir():
+        for p in d.glob(".g-*.partial"):
+            _remove_tree(p)
+    staging = compose.host_staging_dir(cfg)
+    if staging.is_dir():
+        for p in staging.glob("honcho-g-*.dump"):
+            p.unlink(missing_ok=True)
+
+
+def _recover_restore(cfg: AgentsConfig, j: Journal) -> None:
+    state = read_state(cfg)
+    new_cluster = str(j.meta.get("new_cluster") or "")
+    if new_cluster and (state.get("cluster") or {}).get("dir") == new_cluster:
+        j.complete()  # the state write (the commit point) happened
+        ui.warn("honcho: an interrupted restore had committed; run `agx honcho up` to start it")
+        return
+    container = str(j.meta.get("container") or "")
+    if container:
+        _vm(cfg, "docker", "rm", "-f", container)
+    _abandon_cluster(cfg, state, new_cluster)
+    j.complete()
+    ui.warn(
+        f"honcho: an interrupted restore of {j.meta.get('gen')} was rolled back; the database is "
+        "unchanged"
+    )
+
+
+def _abandon_cluster(cfg: AgentsConfig, state: dict[str, Any], cluster: str) -> None:
+    """Remember a failed restore candidate (``status`` lists it; agx never
+    deletes it on its own, ``destroy`` removes it with everything else)."""
+    if not (cluster and _CLUSTER_RE.fullmatch(cluster) and (postgres_dir(cfg) / cluster).exists()):
+        return
+    if not state:
+        # restore after destroy: no deployment to record it in, and a stray
+        # cluster would make the next `up` refuse as "state lost"
+        try:
+            _delete_postgres_dir(cfg, postgres_dir(cfg) / cluster)
+        except RuntimeFailure as e:
+            ui.warn(f"could not remove the failed restore candidate honcho/postgres/{cluster}: {e}")
+        return
+    abandoned = list(state.get("abandoned_clusters") or [])
+    if cluster not in abandoned:
+        abandoned.append(cluster)
+        state["abandoned_clusters"] = abandoned
+        write_state(cfg, state)
+
+
+def _recover_upgrade(cfg: AgentsConfig, j: Journal) -> None:
+    state = read_state(cfg)
+    if state.get("upgrading"):
+        # what upgrade's own failure path does: nothing may keep serving a
+        # possibly half-migrated database, and its `up` journal is moot
+        _compose(cfg, "stop", "honcho-api", "honcho-deriver")
+        for other in honcho_journals(cfg):
+            if other.op == UP_OP:
+                other.complete()
+        _mark_upgrade_failed(cfg, state)
+        ui.warn(
+            "honcho: an upgrade was interrupted while migrating; the database may be partly "
+            f"migrated. Restore with `agx honcho restore {state['failed_upgrade']['generation']}`."
+        )
+    elif "committed" not in j.completed_phases and not state.get("stopped"):
+        ui.warn("honcho: an upgrade was interrupted before migrating; run `agx honcho up`")
+    j.complete()
+
+
+def _mark_upgrade_failed(cfg: AgentsConfig, state: dict[str, Any]) -> None:
+    """Turn the in-progress marker into ``failed_upgrade``. The first failure's
+    pre-upgrade generation stays the restore point across failed retries."""
+    marker = state.pop("upgrading")
+    state["images"] = marker["old_images"]
+    state["failed_upgrade"] = state.get("failed_upgrade") or {
+        "generation": marker["generation"],
+        "from": marker["old_images"]["app"],
+        "to": marker["new_images"]["app"],
+    }
+    write_state(cfg, state)
 
 
 def _run_up(cfg: AgentsConfig, state: dict[str, Any], journal: Journal) -> dict[str, Any]:
@@ -796,37 +1080,16 @@ def _run_up(cfg: AgentsConfig, state: dict[str, Any], journal: Journal) -> dict[
     write_state(cfg, state)
     journal.advance("schema")
 
-    ui.progress("honcho: starting the api ...")
-    _need(
-        _compose(cfg, "up", "-d", "--force-recreate", "--no-deps", "honcho-api"),
-        "starting honcho-api",
-    )
-    _wait_healthy(cfg, "honcho-api")
-    problems = probe(cfg, "honcho-api")
-    if problems:
-        _compose(cfg, "stop", "honcho-api")
-        raise RuntimeFailure(
-            "honcho-api resolved a different config than agx rendered:\n  " + "\n  ".join(problems)
-        )
-    _require_auth_enforced(cfg)
-    journal.advance("api")
-
-    ui.progress("honcho: starting the deriver ...")
-    _need(
-        _compose(cfg, "up", "-d", "--force-recreate", "--no-deps", "honcho-deriver"),
-        "starting honcho-deriver",
-    )
-    _wait_healthy(cfg, "honcho-deriver")
-    problems = probe(cfg, "honcho-deriver")
-    if problems:
-        _compose(cfg, "stop", "honcho-deriver")
-        raise RuntimeFailure(
-            "honcho-deriver resolved a different config:\n  " + "\n  ".join(problems)
-        )
+    # The deriver first: it only reads Honcho's own queue. The api, the only
+    # way in for clients, starts last, so nothing is acknowledged to a client
+    # before every check passed (an upgrade that fails here loses no writes).
+    _start_checked(cfg, "honcho-deriver")
+    journal.advance("deriver")
+    _start_checked(cfg, "honcho-api", auth=True)
     state["stopped"] = False
     write_state(cfg, state)
     _prune_old_generations(cfg, files)
-    journal.advance("deriver")
+    journal.advance("api")
     journal.complete()
     return {
         "running": True,
@@ -837,6 +1100,30 @@ def _run_up(cfg: AgentsConfig, state: dict[str, Any], journal: Journal) -> dict[
         "embedding": state["embedding"],
         "fresh_install": fresh,
     }
+
+
+def _start_checked(cfg: AgentsConfig, service: str, *, auth: bool = False) -> None:
+    """Start one app service and check what it resolved (and, for the api,
+    that it refuses unauthenticated writes). Any failure, Ctrl-C included,
+    stops the service again: a half-checked Honcho never keeps running."""
+    ui.progress(f"honcho: starting {service} ...")
+    try:
+        _need(
+            _compose(cfg, "up", "-d", "--force-recreate", "--no-deps", service),
+            f"starting {service}",
+        )
+        _wait_healthy(cfg, service)
+        problems = probe(cfg, service)
+        if problems:
+            raise RuntimeFailure(
+                f"{service} resolved a different config than agx rendered:\n  "
+                + "\n  ".join(problems)
+            )
+        if auth:
+            _require_auth_enforced(cfg)
+    except BaseException:
+        _compose(cfg, "stop", service)
+        raise
 
 
 def _emit_up(payload: dict[str, Any]) -> None:
@@ -892,7 +1179,11 @@ def status(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH, emit: bool = True
     }
     secrets = read_secrets(cfg) if stack_dir(cfg).exists() else {}
     gens = list_generations(cfg)
-    journal = pending_journal(cfg)
+    try:
+        journal = pending_journal(cfg)
+        pending: str | None = journal.op if journal else None
+    except UserError as e:
+        pending = f"unreadable journal: {e}"
     payload = {
         "installed": True,
         "initialized": bool(state.get("initialized")),
@@ -901,6 +1192,7 @@ def status(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH, emit: bool = True
         "images": state.get("images") or {},
         "cluster": state.get("cluster") or {},
         "retired_clusters": state.get("retired_clusters") or [],
+        "abandoned_clusters": state.get("abandoned_clusters") or [],
         "schema_revision": state.get("schema_revision"),
         "embedding": state.get("embedding"),
         "llm_key_stored": bool(secrets.get("llm_key")),
@@ -908,7 +1200,7 @@ def status(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH, emit: bool = True
         "last_backup_at": gens[-1]["created_at"] if gens else None,
         "backups": len(gens),
         "failed_upgrade": state.get("failed_upgrade"),
-        "pending_operation": journal.op if journal else None,
+        "pending_operation": pending,
     }
     if emit:
         lines = [f"honcho: {'stopped' if payload['stopped'] else 'installed'}"]
@@ -944,8 +1236,10 @@ def logs(
             raise UserError(
                 f"not a honcho service: {s!r} (one of {', '.join(compose.HONCHO_SERVICES)})"
             )
-    res = _compose(cfg, "logs", "--no-color", "--tail", str(tail), *services)
-    text = ui.sanitize_terminal(res.stdout or "", keep_sgr=False)
+    res = _need(
+        _compose(cfg, "logs", "--no-color", "--tail", str(tail), *services), "docker compose logs"
+    )
+    text = ui.sanitize_terminal(redact(res.stdout or ""), keep_sgr=False)
     ui.emit({"logs": text}, human=text.rstrip("\n"))
 
 
@@ -1004,6 +1298,8 @@ def _db_running(cfg: AgentsConfig) -> bool:
 
 def _start_db_guarded(cfg: AgentsConfig, state: dict[str, Any]) -> None:
     """The only way agx starts honcho-db outside `up`: storage check first."""
+    _check_override(cfg)
+    _check_compose_bind(cfg, state)
     if _prepare_storage(cfg, state) != (state.get("cluster") or {}).get("dir"):
         raise UserError("the Honcho cluster directory does not match the state file")
     _need(_compose(cfg, "up", "-d", "--no-deps", "honcho-db"), "starting honcho-db")
@@ -1014,25 +1310,15 @@ def _start_db_guarded(cfg: AgentsConfig, state: dict[str, Any]) -> None:
         raise UserError("honcho-db holds a different cluster than recorded; stopped it")
 
 
-def _counts(cfg: AgentsConfig, database: str = compose.HONCHO_DB_NAME) -> dict[str, int]:
+def _counts(
+    cfg: AgentsConfig, database: str = compose.HONCHO_DB_NAME, *, container: str | None = None
+) -> dict[str, int]:
     sql = "".join(f"select count(*) from {t};" for t in _COUNT_TABLES)
-    res = _compose_stdin(
-        cfg,
-        sql.encode(),
-        "exec",
-        "-T",
-        "-u",
-        "postgres",
-        "honcho-db",
-        "psql",
-        "-U",
-        compose.HONCHO_DB_USER,
-        "-d",
-        database,
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-qAt",
-    )
+    psql = ("psql", "-U", compose.HONCHO_DB_USER, "-d", database, "-v", "ON_ERROR_STOP=1", "-qAt")
+    if container:
+        res = _docker_stdin(cfg, sql.encode(), "exec", "-i", "-u", "postgres", container, *psql)
+    else:
+        res = _compose_stdin(cfg, sql.encode(), "exec", "-T", "-u", "postgres", "honcho-db", *psql)
     vals = [
         ln.strip() for ln in (_need(res, "counting rows").stdout or "").splitlines() if ln.strip()
     ]
@@ -1045,32 +1331,67 @@ def _vm_tmp(gen: str) -> str:
     return f"/var/tmp/agx-honcho-{gen}"
 
 
-def _dump_in_vm(cfg: AgentsConfig, gen: str) -> tuple[str, str, int]:
-    """pg_dump into a private VM-disk temp file and decode it completely.
-    Returns (vm dump path, sha256, size)."""
+# Counts the rows of every table in a plain-SQL rendering of the dump: one
+# line per row between ``COPY <schema>.<table> ... FROM stdin;`` and ``\.``
+# (COPY text format escapes newlines, so a row is always one line).
+_COUNT_AWK: Final = (
+    r'!c && /^COPY .* FROM stdin;$/{t=$2; sub(/^.*\./,"",t); n[t]+=0; c=1; next} '
+    r"c && /^\\\.$/{c=0; next} "
+    r"c{n[t]++} "
+    r'END{for(k in n) print "AGX_COUNT:" k ":" n[k]}'
+)
+
+
+def _parse_dump_counts(stdout: str) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for ln in stdout.splitlines():
+        m = re.fullmatch(r"AGX_COUNT:([A-Za-z0-9_]+):([0-9]+)", ln.strip())
+        if m:
+            found[m.group(1)] = int(m.group(2))
+    missing = [t for t in _COUNT_TABLES if t not in found]
+    if missing:
+        raise RuntimeFailure(f"the dump lacks Honcho's tables: {', '.join(missing)}")
+    return {t: found[t] for t in _COUNT_TABLES}
+
+
+def _dump_in_vm(cfg: AgentsConfig, gen: str) -> tuple[str, str, int, dict[str, int]]:
+    """pg_dump into a private VM-disk temp file, decode it completely and
+    count its rows. Returns (vm dump path, sha256, size, row counts).
+
+    The counts come from the dump itself, so they describe exactly the
+    snapshot pg_dump took, also while the api and deriver keep writing."""
     tmp = _vm_tmp(gen)
     base = " ".join(shlex.quote(a) for a in compose_runner._base_argv(cfg))
-    dump = f"{tmp}/honcho.dump"
+    dump = shlex.quote(f"{tmp}/honcho.dump")
+    pgx = f"{base} exec -T -u postgres honcho-db"
     script = (
         "set -euo pipefail; umask 077; "
         f"mkdir -m 700 {shlex.quote(tmp)}; "
-        f"{base} exec -T -u postgres honcho-db pg_dump -Fc -U {compose.HONCHO_DB_USER} "
-        f"-d {compose.HONCHO_DB_NAME} > {shlex.quote(dump)}; "
-        f"{base} exec -T -u postgres honcho-db pg_restore -l < {shlex.quote(dump)} > /dev/null; "
-        f"{base} exec -T -u postgres honcho-db pg_restore -f /dev/null < {shlex.quote(dump)}; "
-        f"sha256sum {shlex.quote(dump)} | cut -d' ' -f1; stat -c %s {shlex.quote(dump)}"
+        f"{pgx} pg_dump -Fc -U {compose.HONCHO_DB_USER} -d {compose.HONCHO_DB_NAME} "
+        f"< /dev/null > {dump}; "
+        f"{pgx} pg_restore -l < {dump} > /dev/null; "
+        f"{pgx} pg_restore -f - < {dump} | awk {shlex.quote(_COUNT_AWK)}; "
+        f"sync {dump}; "
+        f'echo "AGX_SHA:$(sha256sum {dump} | cut -d" " -f1)"; '
+        f'echo "AGX_SIZE:$(stat -c %s {dump})"'
     )
     res = _sh(cfg, script)
     if res.returncode != 0:
         _sh(cfg, f"rm -rf {shlex.quote(tmp)}")
         raise RuntimeFailure(
             "pg_dump or its verification failed: "
-            + (" | ".join((res.stderr or "").strip().splitlines()[-3:]) or f"exit {res.returncode}")
+            + (
+                " | ".join(redact((res.stderr or "").strip()).splitlines()[-3:])
+                or f"exit {res.returncode}"
+            )
         )
-    lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
-    if len(lines) < 2 or not re.fullmatch(r"[0-9a-f]{64}", lines[-2]):
+    out = res.stdout or ""
+    sha = re.search(r"^AGX_SHA:([0-9a-f]{64})$", out, re.M)
+    size = re.search(r"^AGX_SIZE:([0-9]+)$", out, re.M)
+    if not (sha and size):
+        _sh(cfg, f"rm -rf {shlex.quote(tmp)}")
         raise RuntimeFailure("could not read the dump checksum")
-    return dump, lines[-2], int(lines[-1])
+    return f"{tmp}/honcho.dump", sha.group(1), int(size.group(1)), _parse_dump_counts(out)
 
 
 def _scratch_restore(cfg: AgentsConfig, vm_dump: str, want: dict[str, int]) -> None:
@@ -1079,10 +1400,11 @@ def _scratch_restore(cfg: AgentsConfig, vm_dump: str, want: dict[str, int]) -> N
     scratch = f"agx_verify_{secrets_mod.token_hex(4)}"
     base = " ".join(shlex.quote(a) for a in compose_runner._base_argv(cfg))
     u = compose.HONCHO_DB_USER
+    pgx = f"{base} exec -T -u postgres honcho-db"
     script = (
         "set -euo pipefail; "
-        f"{base} exec -T -u postgres honcho-db createdb -U {u} {scratch}; "
-        f"{base} exec -T -u postgres honcho-db pg_restore -U {u} -d {scratch} --exit-on-error "
+        f"{pgx} createdb -U {u} {scratch} < /dev/null; "
+        f"{pgx} pg_restore -U {u} -d {scratch} --exit-on-error "
         f"--single-transaction < {shlex.quote(vm_dump)}"
     )
     try:
@@ -1091,9 +1413,14 @@ def _scratch_restore(cfg: AgentsConfig, vm_dump: str, want: dict[str, int]) -> N
             raise RuntimeFailure("the scratch restore of the new backup failed")
         got = _counts(cfg, scratch)
         if got != want:
-            raise RuntimeFailure(f"the scratch restore differs from the database ({got} vs {want})")
+            raise RuntimeFailure(f"the scratch restore differs from the dump ({got} vs {want})")
     finally:
-        _sh(cfg, f"{base} exec -T -u postgres honcho-db dropdb -U {u} --if-exists {scratch}")
+        _sh(cfg, f"{pgx} dropdb -U {u} --if-exists {scratch} < /dev/null")
+
+
+def _fsync_file(path: Path) -> None:
+    with path.open("rb") as f:
+        os.fsync(f.fileno())
 
 
 def backup(
@@ -1103,7 +1430,10 @@ def backup(
     emit: bool = True,
 ) -> dict[str, Any]:
     cfg = cfg_mod.load(config_path)
+    _check_supported(cfg)
     with compose.acquire_lock(cfg.paths.host_data_dir):
+        recover_pending(cfg)
+        _refuse_pending(cfg, allow=UP_OP)  # never next to a half-done destroy
         payload = backup_locked(cfg, kind=kind)
     if emit:
         ui.emit(
@@ -1115,13 +1445,18 @@ def backup(
 
 def backup_locked(cfg: AgentsConfig, *, kind: str, scratch: bool = False) -> dict[str, Any]:
     """One verified generation. Caller holds ``.agents.lock``. If the stack is
-    down, only the database is started for the dump and stopped again."""
+    down, only the database is started for the dump and stopped again.
+
+    Commit order: dump verified in the VM → copied → checksum → dump fsynced
+    → manifest (fsynced) → directory renamed from ``.<gen>.partial`` →
+    parent fsynced. Only a directory with a manifest is a generation."""
     if kind not in ("routine", "manual", "pre-upgrade", "pre-destroy"):
         raise UserError(f"unknown backup kind {kind!r}")
     _check_supported(cfg)
     state = read_state(cfg)
     if not state.get("initialized"):
         raise UserError("Honcho has no initialised database to back up")
+    _sweep_partials(cfg)
     secrets = read_secrets(cfg)
     gen = _new_gen()
     journal = Journal.begin(
@@ -1133,56 +1468,52 @@ def backup_locked(cfg: AgentsConfig, *, kind: str, scratch: bool = False) -> dic
     )
     started_db = False
     partial = backups_dir(cfg) / f".{gen}.partial"
+    staging = compose.host_staging_dir(cfg) / f"honcho-{gen}.dump"
     try:
         if not _db_running(cfg):
             _start_db_guarded(cfg, state)
             started_db = True
-        counts = _counts(cfg)
-        vm_dump, digest, size = _dump_in_vm(cfg, gen)
+        report = schema_report(cfg)  # the revision the database has, not the state's
+        vm_dump, digest, size, counts = _dump_in_vm(cfg, gen)
         try:
             if scratch:
                 _scratch_restore(cfg, vm_dump, counts)
             journal.advance("dumped")
-            staging = compose.host_staging_dir(cfg) / f"honcho-{gen}.dump"
             _need(
                 mp.transfer_from_vm(cfg.vm.name, vm_dump, staging), "copying the dump to the host"
             )
         finally:
             _sh(cfg, f"rm -rf {shlex.quote(_vm_tmp(gen))}")
-        try:
-            staging.chmod(0o600)
-            if hashlib.sha256(staging.read_bytes()).hexdigest() != digest:
-                raise RuntimeFailure("the dump changed in transit (checksum mismatch)")
-            secretfile.ensure_private_dir(backups_dir(cfg))  # dumps hold every memory
-            secretfile.ensure_private_dir(partial)
-            final_dump = partial / "honcho.dump"
-            staging.replace(final_dump)
-            manifest = {
-                "gen": gen,
-                "kind": kind,
-                "created_at": datetime.now(UTC).isoformat(),
-                "deployment_id": secrets.get("deployment_id"),
-                "images": state.get("images"),
-                "cluster": state.get("cluster"),
-                "schema_revision": state.get("schema_revision"),
-                "embedding": state.get("embedding"),
-                "sha256": digest,
-                "size": size,
-                "counts": counts,
-                "scratch_restored": scratch,
-            }
-            secretfile.write_private_json(partial / "manifest.json", manifest)
-            partial.rename(backups_dir(cfg) / gen)
-            secretfile._fsync_dir(backups_dir(cfg))
-        finally:
-            staging.unlink(missing_ok=True)
+        staging.chmod(0o600)
+        if hashlib.sha256(staging.read_bytes()).hexdigest() != digest:
+            raise RuntimeFailure("the dump changed in transit (checksum mismatch)")
+        secretfile.ensure_private_dir(backups_dir(cfg))  # dumps hold every memory
+        secretfile.ensure_private_dir(partial)
+        final_dump = partial / "honcho.dump"
+        staging.replace(final_dump)
+        _fsync_file(final_dump)
+        manifest = {
+            "gen": gen,
+            "kind": kind,
+            "created_at": datetime.now(UTC).isoformat(),
+            "deployment_id": secrets.get("deployment_id"),
+            "images": state.get("images"),
+            "cluster": state.get("cluster"),
+            "schema_revision": report["revision"],
+            "embedding": state.get("embedding"),
+            "sha256": digest,
+            "size": size,
+            "counts": counts,
+            "scratch_restored": scratch,
+        }
+        secretfile.write_private_json(partial / "manifest.json", manifest)
+        partial.rename(backups_dir(cfg) / gen)
+        secretfile._fsync_dir(backups_dir(cfg))
         journal.advance("committed")
     except BaseException:
         # nothing half-written may look like a generation or block later commands
-        if partial.exists():
-            for p in partial.iterdir():
-                p.unlink()
-            partial.rmdir()
+        staging.unlink(missing_ok=True)
+        _remove_tree(partial)
         journal.complete()
         raise
     finally:
@@ -1195,32 +1526,35 @@ def backup_locked(cfg: AgentsConfig, *, kind: str, scratch: bool = False) -> dic
         "kind": kind,
         "size": size,
         "counts": counts,
+        "schema_revision": report["revision"],
         "verified": True,
         "scratch_restored": scratch,
         "path": str(backups_dir(cfg) / gen),
     }
 
 
+def _protected_generations(cfg: AgentsConfig) -> set[str]:
+    """Generations something still points at: a pending journal, a failed
+    upgrade's restore point, an upgrade in progress."""
+    out = {str(j.meta["gen"]) for j in honcho_journals(cfg) if j.meta.get("gen")}
+    state = read_state(cfg)
+    for key in ("failed_upgrade", "upgrading"):
+        gen = (state.get(key) or {}).get("generation")
+        if gen:
+            out.add(str(gen))
+    return out
+
+
 def _prune_generations(cfg: AgentsConfig) -> None:
     """Keep the newest ``keep_backups`` routine generations; never touch other
-    kinds or a generation a pending journal names."""
+    kinds or a protected generation."""
     keep = cfg.honcho.keep_backups
-    protected = set()
-    j = pending_journal(cfg)
-    if j is not None and j.meta.get("gen"):
-        protected.add(str(j.meta["gen"]))
-    failed = (read_state(cfg).get("failed_upgrade") or {}).get("generation")
-    if failed:
-        protected.add(str(failed))
+    protected = _protected_generations(cfg)
     routine = [g for g in list_generations(cfg) if g.get("kind") == "routine"]
     for g in routine[:-keep] if len(routine) > keep else []:
         name = str(g["gen"])
-        if name in protected:
-            continue
-        d = backups_dir(cfg) / name
-        for p in d.iterdir():
-            p.unlink()
-        d.rmdir()
+        if name not in protected:
+            _remove_tree(backups_dir(cfg) / name)
 
 
 # ---------------------------------------------------------------- restore
@@ -1234,11 +1568,21 @@ def restore(
     yes: bool = False,
     config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH,
 ) -> dict[str, Any]:
+    """Restore a generation into a NEW cluster directory.
+
+    The candidate is restored and verified in a throwaway container
+    (``docker run --network none``) while the current stack keeps running
+    untouched. Only then: stop the stack, write the state file (the commit
+    point), and start everything through ``up``. Interrupted before the
+    commit, nothing changed (see :func:`recover_pending`)."""
     cfg = cfg_mod.load(config_path)
     _check_supported(cfg)
     with compose.acquire_lock(cfg.paths.host_data_dir):
+        recover_pending(cfg)
+        _refuse_pending(cfg, allow=UP_OP)  # a restore supersedes an interrupted up
         man, dump = load_generation(cfg, generation)
         state = read_state(cfg)
+        _preflight(cfg, state, allow_failed_upgrade=True)
         secrets = read_secrets(cfg)
         if man.get("deployment_id") != secrets.get("deployment_id"):
             raise UserError(
@@ -1252,105 +1596,74 @@ def restore(
         images = {
             r: compose.validate_honcho_pin(r, ref) for r, ref in (man.get("images") or {}).items()
         }
-        if set(images) != {"app", "db"}:
-            raise UserError("the backup manifest has incomplete image pins")
+        if set(images) != {"app", "db"} or not isinstance(man.get("counts"), dict):
+            raise UserError(f"the manifest of {man['gen']} is incomplete")
         if not yes and not ui.confirm(
             f"Replace Honcho's database with backup {man['gen']} from {man['created_at']}? "
             "The current database directory is kept (not deleted).",
         ):
             raise UserError("aborted")
         new_cluster = new_cluster_dir()
+        container = f"agx-honcho-restore-{secrets_mod.token_hex(4)}"
+        old = (state.get("cluster") or {}).get("dir")
         journal = Journal.begin(
             cfg.paths.host_data_dir,
             RESTORE_OP,
             cfg.vm.name,
-            ["quiesced", "restored", "committed"],
+            ["verified", "committed"],
             meta={
                 "gen": man["gen"],
-                "old_cluster": (state.get("cluster") or {}).get("dir"),
+                "old_cluster": old,
                 "new_cluster": new_cluster,
+                "container": container,
             },
         )
-        ui.progress("honcho: stopping the stack ...")
-        _compose(cfg, "stop", *compose.HONCHO_SERVICES)
-        _need(_compose(cfg, "rm", "-f", "-s", "honcho-db"), "removing the old honcho-db container")
-        journal.advance("quiesced")
-
-        work = {**state, "images": images, "initialized": False, "cluster": {"dir": new_cluster}}
-        _prepare_storage(cfg, work)
-        files = _write_generation(cfg, render_generation(cfg, secrets))
-        doc = compose.read_compose_doc(cfg)
-        compose.set_honcho_blocks(
-            doc,
-            compose.honcho_service_fragments(
-                images=images,
-                cluster_dir=new_cluster,
-                config_file=files["config"],
-                api_env_file=files["api_env"],
-                db_env_file=files["db_env"],
-                pids_limit=cfg.defaults.agent_pids_limit,
-            ),
-        )
-        compose.write_compose_atomically(cfg, doc)
-        _need(_compose(cfg, "up", "-d", "--no-deps", "honcho-db"), "starting the new honcho-db")
-        _wait_healthy(cfg, "honcho-db")
-        tmp = _vm_tmp(man["gen"])
         try:
-            _need(
-                _sh(cfg, f"umask 077; mkdir -m 700 -p {shlex.quote(tmp)}"), "preparing the restore"
-            )
-            _need(
-                mp.transfer_to_vm(dump, cfg.vm.name, f"{tmp}/honcho.dump"),
-                "copying the dump to the VM",
-            )
-            base = " ".join(shlex.quote(a) for a in compose_runner._base_argv(cfg))
-            res = _sh(
-                cfg,
-                "set -euo pipefail; "
-                f"{base} exec -T -u postgres honcho-db pg_restore -U {compose.HONCHO_DB_USER} "
-                f"-d {compose.HONCHO_DB_NAME} --exit-on-error --single-transaction "
-                f"< {shlex.quote(tmp + '/honcho.dump')}",
-            )
-            _need(res, "pg_restore")
-        finally:
-            _sh(cfg, f"rm -rf {shlex.quote(tmp)}")
-        report = schema_report(cfg)
-        dims = cfg.honcho.embedding.dims
-        if report["dims"] != [dims, dims] or report["revision"] != man.get("schema_revision"):
-            raise RuntimeFailure(f"the restored schema is not as recorded ({report})")
-        if _counts(cfg) != man.get("counts"):
-            raise RuntimeFailure("the restored row counts differ from the backup's manifest")
-        journal.advance("restored")
-
+            ident = _restore_candidate(cfg, man, dump, images, new_cluster, container, secrets)
+            journal.advance("verified")
+            ui.progress("honcho: switching to the restored database ...")
+            defined = [
+                s
+                for s in compose.HONCHO_SERVICES
+                if s in (compose.read_compose_doc(cfg).get("services") or {})
+            ]
+            if defined:  # none after a destroy: compose refuses unknown services
+                _need(_compose(cfg, "stop", *defined), "stopping the Honcho stack")
+        except BaseException:
+            _vm(cfg, "docker", "rm", "-f", container)
+            _abandon_cluster(cfg, read_state(cfg), new_cluster)
+            journal.complete()
+            raise
         retired = list(state.get("retired_clusters") or [])
-        old = (state.get("cluster") or {}).get("dir")
         if old and old not in retired:
             retired.append(old)
         state.update(
             {
                 "images": images,
-                "cluster": {
-                    "dir": new_cluster,
-                    "system_identifier": _system_identifier(cfg),
-                    "pg_major": _pg_major(cfg),
-                },
-                "schema_revision": report["revision"],
+                "cluster": {"dir": new_cluster, **ident},
+                "schema_revision": man["schema_revision"],
                 "initialized": True,
                 "embedding": _embedding_identity(cfg),
-                "files": files,
                 "retired_clusters": retired,
+                "stopped": False,
             }
         )
         state.pop("failed_upgrade", None)
-        write_state(cfg, state)
+        state.pop("upgrading", None)
+        write_state(cfg, state)  # the commit point
         journal.advance("committed")
         journal.complete()
-        # start api + deriver through the normal path (probes, auth check)
-        payload = _run_up(
-            cfg,
-            read_state(cfg),
-            _up_journal(cfg),
-        )
+        for j in honcho_journals(cfg):
+            if j.op == UP_OP:
+                j.complete()  # superseded: the next up starts from the new state
+        try:
+            payload = up_locked(cfg, lock_held=True)
+        except Exception as e:
+            raise RuntimeFailure(
+                f"restored {man['gen']} into honcho/postgres/{new_cluster}, but starting Honcho "
+                f"failed: {e}. Fix the cause and run `agx honcho up`; the previous directory "
+                f"{old} is kept."
+            ) from e
     result = {"restored": man["gen"], "cluster": new_cluster, "previous_cluster": old, **payload}
     ui.emit(
         result,
@@ -1358,6 +1671,115 @@ def restore(
         f"the previous directory {old} is kept",
     )
     return result
+
+
+def _restore_candidate(
+    cfg: AgentsConfig,
+    man: dict[str, Any],
+    dump: Path,
+    images: dict[str, str],
+    cluster: str,
+    container: str,
+    secrets: dict[str, Any],
+) -> dict[str, str]:
+    """Restore ``dump`` into a fresh cluster in a throwaway container, verify
+    it (schema revision, vector dims, row counts) and shut it down cleanly.
+    Returns the new cluster's identity."""
+    if not _share_mounted(cfg):
+        raise RuntimeFailure(f"{cfg.paths.vm_agents_root} is not mounted in the VM")
+    pg = postgres_dir(cfg)
+    secretfile.ensure_private_dir(stack_dir(cfg))
+    pg.mkdir(mode=0o700, exist_ok=True)
+    _tag_cache_dir(pg)
+    (pg / cluster).mkdir(mode=0o700)
+    _await_vm_dir(cfg, pg / cluster)
+    files = _write_generation(cfg, render_generation(cfg, secrets))
+    ui.progress(f"honcho: restoring {man['gen']} into a new database ...")
+    _need(
+        _vm(
+            cfg,
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            container,
+            "--network",
+            "none",
+            "--label",
+            "agx.honcho=restore-candidate",
+            "--env-file",
+            _vm_path(cfg, stack_dir(cfg) / files["db_env"]),
+            "--mount",
+            f"type=bind,source={_vm_path(cfg, pg / cluster)},target=/var/lib/postgresql/data",
+            images["db"],
+        ),
+        "starting the restore container",
+    )
+    _wait_container_ready(cfg, container)
+    tmp = _vm_tmp(man["gen"])
+    try:
+        _need(_sh(cfg, f"umask 077; mkdir -m 700 -p {shlex.quote(tmp)}"), "preparing the restore")
+        _need(
+            mp.transfer_to_vm(dump, cfg.vm.name, f"{tmp}/honcho.dump"),
+            "copying the dump to the VM",
+        )
+        _need(
+            _sh(
+                cfg,
+                "set -euo pipefail; "
+                f"docker exec -i -u postgres {shlex.quote(container)} pg_restore "
+                f"-U {compose.HONCHO_DB_USER} -d {compose.HONCHO_DB_NAME} --exit-on-error "
+                f"--single-transaction < {shlex.quote(tmp + '/honcho.dump')}",
+            ),
+            "pg_restore",
+        )
+    finally:
+        _sh(cfg, f"rm -rf {shlex.quote(tmp)}")
+    report = schema_report(cfg, container=container)
+    dims = cfg.honcho.embedding.dims
+    if report["dims"] != [dims, dims] or report["revision"] != man.get("schema_revision"):
+        raise RuntimeFailure(f"the restored schema is not as recorded ({report})")
+    got = _counts(cfg, container=container)
+    if got != man["counts"]:
+        raise RuntimeFailure(f"the restored row counts differ from the backup ({got})")
+    ident = {
+        "system_identifier": _system_identifier(cfg, container=container),
+        "pg_major": _pg_major(cfg, container=container),
+    }
+    _need(_vm(cfg, "docker", "stop", "-t", "120", container), "stopping the restore container")
+    _need(_vm(cfg, "docker", "rm", container), "removing the restore container")
+    return ident
+
+
+def _wait_container_ready(cfg: AgentsConfig, container: str) -> None:
+    """Postgres in ``container`` accepts TCP connections. TCP, not the socket:
+    during first initialisation the image runs a socket-only temporary server
+    that ``pg_isready`` would already report as ready."""
+    deadline = time.monotonic() + _HEALTH_TIMEOUT_S
+    while True:
+        res = _vm(
+            cfg,
+            "docker",
+            "exec",
+            container,
+            "pg_isready",
+            "-h",
+            "127.0.0.1",
+            "-U",
+            compose.HONCHO_DB_USER,
+            "-d",
+            compose.HONCHO_DB_NAME,
+        )
+        if res.returncode == 0:
+            return
+        running = _vm(cfg, "docker", "inspect", "-f", "{{.State.Running}}", container)
+        if (running.stdout or "").strip() != "true" or time.monotonic() >= deadline:
+            logs = _vm(cfg, "docker", "logs", "--tail", "5", container)
+            tail = redact((logs.stderr or logs.stdout or "").strip()).splitlines()[-3:]
+            raise RuntimeFailure(
+                f"the restore database did not come up: {' | '.join(tail) or 'no output'}"
+            )
+        time.sleep(_HEALTH_INTERVAL_S)
 
 
 # ---------------------------------------------------------------- upgrade
@@ -1372,38 +1794,63 @@ def upgrade(
 ) -> dict[str, Any]:
     """Quiesce → verified pre-upgrade dump (+ scratch restore) → migrate with the
     new image → probes → commit. On failure the stack stays stopped and the
-    exact `honcho restore <generation>` is reported (no automatic restore in v1)."""
+    exact `honcho restore <generation>` is reported (no automatic restore in v1).
+
+    The state file carries an ``upgrading`` marker from just before the
+    migration until the commit; an interruption anywhere in between (Ctrl-C,
+    SIGKILL) ends up as ``failed_upgrade`` (here or in
+    :func:`recover_pending`). A failed upgrade may be retried forward (to the
+    same or a newer version); the first failure's backup stays the restore
+    point."""
     cfg = cfg_mod.load(config_path)
     _check_supported(cfg)
     if tag is not None:
         cfg.honcho.image_tag = cfg_mod.HonchoConfig(image_tag=tag).image_tag
     with compose.acquire_lock(cfg.paths.host_data_dir):
+        recover_pending(cfg)
         state = read_state(cfg)
         if not state.get("initialized"):
             raise UserError("Honcho is not initialised; run `agx honcho up`")
-        if pending_journal(cfg) is not None:
-            raise UserError("an interrupted Honcho operation is pending; finish it first")
-        old = _validated_images(state) or {}
+        _preflight(cfg, state, allow_failed_upgrade=True)
+        _refuse_pending(cfg)
+        failed = state.get("failed_upgrade")
+        old = _validated_images(state)
+        if old is None:
+            raise UserError("the Honcho state file has no image pins; run `agx honcho up`")
         new_app = _resolve_pin(cfg, "app", f"{compose.HONCHO_IMAGE_BASE}:{cfg.honcho.image_tag}")
-        if new_app == old.get("app"):
-            payload = {"upgraded": False, "images": old}
+        if new_app == old["app"]:
+            if failed:
+                raise UserError(
+                    "this is the version the failed upgrade started from, and the database may "
+                    "already be partly migrated past it. Restore the pre-upgrade backup instead: "
+                    f"`agx honcho restore {failed['generation']}`"
+                )
+            payload: dict[str, Any] = {"upgraded": False, "images": old}
             ui.emit(payload, human=f"honcho: already at {cfg.honcho.image_tag}")
             return payload
         new = {"app": new_app, "db": old["db"]}
-        ui.progress("honcho: stopping api and deriver ...")
-        _need(_compose(cfg, "stop", "honcho-api", "honcho-deriver"), "stopping api/deriver")
-        if not _db_running(cfg):
-            _start_db_guarded(cfg, state)
-        ui.progress("honcho: verified pre-upgrade backup (with a scratch restore) ...")
-        b = backup_locked(cfg, kind="pre-upgrade", scratch=True)
         journal = Journal.begin(
             cfg.paths.host_data_dir,
             UPGRADE_OP,
             cfg.vm.name,
-            ["migrated", "committed"],
-            meta={"gen": b["generation"], "old_images": old, "new_images": new},
+            ["quiesced", "backed_up", "migrating", "committed"],
+            meta={"old_images": old, "new_images": new},
         )
+        gen: str | None = None
         try:
+            ui.progress("honcho: stopping api and deriver ...")
+            _need(_compose(cfg, "stop", "honcho-api", "honcho-deriver"), "stopping api/deriver")
+            if not _db_running(cfg):  # also stopped after `down`; migrations need it
+                _start_db_guarded(cfg, state)
+            journal.advance("quiesced")
+            ui.progress("honcho: verified pre-upgrade backup (with a scratch restore) ...")
+            gen = backup_locked(cfg, kind="pre-upgrade", scratch=True)["generation"]
+            journal.meta["gen"] = gen
+            journal.advance("backed_up")
+            state = read_state(cfg)
+            state["upgrading"] = {"generation": gen, "old_images": old, "new_images": new}
+            write_state(cfg, state)
+            journal.advance("migrating")
             secrets = read_secrets(cfg)
             files = _write_generation(cfg, render_generation(cfg, secrets))
             doc = compose.read_compose_doc(cfg)
@@ -1419,8 +1866,8 @@ def upgrade(
                 ),
             )
             compose.write_compose_atomically(cfg, doc)
+            _check_override(cfg)
             report = _migrate_and_check(cfg, fresh=False)
-            journal.advance("migrated")
             state.update(
                 {
                     "images": new,
@@ -1430,30 +1877,36 @@ def upgrade(
                 }
             )
             write_state(cfg, state)
-            payload = _run_up(
-                cfg,
-                read_state(cfg),
-                _up_journal(cfg),
-            )
+            payload = _run_up(cfg, read_state(cfg), _up_journal(cfg))
+            state = read_state(cfg)
+            state.pop("upgrading", None)
+            state.pop("failed_upgrade", None)
+            write_state(cfg, state)  # the commit point
             journal.advance("committed")
-        except Exception as e:
+        except BaseException as e:
             _compose(cfg, "stop", "honcho-api", "honcho-deriver")
-            state["images"] = old
-            state["failed_upgrade"] = {
-                "generation": b["generation"],
-                "from": old["app"],
-                "to": new_app,
-            }
-            write_state(cfg, state)
+            state = read_state(cfg)
+            migrating = bool(state.get("upgrading"))
+            if migrating:
+                _mark_upgrade_failed(cfg, state)
             journal.complete()
-            for op in (UP_OP,):
-                j = Journal.find_resumable(cfg.paths.host_data_dir, op, cfg.vm.name)
-                if j is not None:
+            for j in honcho_journals(cfg):
+                if j.op == UP_OP:
                     j.complete()
+            if not isinstance(e, Exception):
+                raise
+            if migrating:
+                restore_gen = read_state(cfg)["failed_upgrade"]["generation"]
+                raise RuntimeFailure(
+                    f"Honcho upgrade to {cfg.honcho.image_tag} failed ({e}). The api and deriver "
+                    "are stopped; the database may be partly migrated. Restore the verified "
+                    f"pre-upgrade backup with `agx honcho restore {restore_gen}`, or retry the "
+                    "upgrade once the cause is fixed."
+                ) from e
             raise RuntimeFailure(
-                f"Honcho upgrade to {cfg.honcho.image_tag} failed ({e}). The api and deriver are "
-                f"stopped; the database may be partly migrated. Restore the verified pre-upgrade "
-                f"backup with `agx honcho restore {b['generation']}`."
+                f"Honcho upgrade to {cfg.honcho.image_tag} failed before migrating ({e}); the "
+                "database is unchanged. The api and deriver are stopped: `agx honcho up` starts "
+                "them again."
             ) from e
         journal.complete()
     cfg_saved = cfg_mod.load(config_path)
@@ -1464,12 +1917,12 @@ def upgrade(
         "upgraded": True,
         "from": old,
         "to": new,
-        "pre_upgrade_backup": b["generation"],
+        "pre_upgrade_backup": gen,
         **payload,
     }
     ui.emit(
         result,
-        human=f"honcho: upgraded to {cfg.honcho.image_tag} (pre-upgrade backup {b['generation']})",
+        human=f"honcho: upgraded to {cfg.honcho.image_tag} (pre-upgrade backup {gen})",
     )
     return result
 
@@ -1488,42 +1941,60 @@ def destroy(
 ) -> dict[str, Any]:
     """Remove the stack and its database directories. A verified final backup
     is taken first (also with --yes) unless --no-backup. Secrets and backup
-    generations stay unless --purge (backups are never deleted by agx)."""
+    generations stay unless --purge (backups are never deleted by agx).
+    An interrupted destroy resumes with the options it started with."""
     cfg = cfg_mod.load(config_path)
     _check_supported(cfg)
     with compose.acquire_lock(cfg.paths.host_data_dir):
+        recover_pending(cfg)
+        _refuse_pending(cfg, allow=(DESTROY_OP, UP_OP))
+        journal = next((j for j in honcho_journals(cfg) if j.op == DESTROY_OP), None)
         state = read_state(cfg)
-        if not state and not is_installed(cfg):
-            raise UserError("Honcho is not installed")
-        conflicts = compose.honcho_override_conflicts(compose.read_override_doc(cfg))
-        if conflicts:
-            raise UserError(
-                "docker-compose.override.yml still reaches into the Honcho stack; remove these "
-                "entries first:\n  " + "\n  ".join(conflicts)
+        if journal is not None:
+            purge = bool(journal.meta.get("purge"))
+            no_backup = bool(journal.meta.get("no_backup"))
+            ui.progress("honcho: resuming the interrupted destroy ...")
+        else:
+            clusters = _cluster_dirs(cfg)
+            if not state and not is_installed(cfg) and not clusters:
+                raise UserError("Honcho is not installed")
+            if not state and not no_backup:
+                raise UserError(
+                    f"{STATE_FILE} is missing, so agx can't identify (or back up) the database in "
+                    "honcho/postgres/. Restore the file from your host backup, or pass "
+                    "--no-backup to delete it without a backup."
+                )
+            _check_override(cfg)
+            what = "the Honcho stack and its database directories"
+            if no_backup:
+                what += ", WITHOUT a final backup"
+            if purge:
+                what += (
+                    ", plus honcho/secrets.json. Without that file none of the backups in "
+                    "backups/honcho/ can be restored any more (they stay on disk)"
+                )
+            if not yes and not ui.confirm(f"Destroy {what}?"):
+                raise UserError("aborted")
+            journal = Journal.begin(
+                cfg.paths.host_data_dir,
+                DESTROY_OP,
+                cfg.vm.name,
+                ["backed_up", "removed", "deleted"],
+                meta={"purge": purge, "no_backup": no_backup},
             )
-        what = "the Honcho stack and its database directories"
-        if purge:
-            what += ", plus its secrets (backups in backups/honcho/ stay)"
-        if not yes and not ui.confirm(f"Destroy {what}?"):
-            raise UserError("aborted")
-        doc = compose.read_compose_doc(cfg)
-        compose.remove_honcho_blocks(doc)
-        journal = Journal.begin(
-            cfg.paths.host_data_dir,
-            DESTROY_OP,
-            cfg.vm.name,
-            ["backed_up", "removed", "deleted"],
-            meta={"purge": purge},
-        )
-        final = None
-        if state.get("initialized") and not no_backup:
-            _compose(cfg, "stop", "honcho-api", "honcho-deriver")
-            final = backup_locked(cfg, kind="pre-destroy", scratch=True)["generation"]
-            journal.meta["gen"] = final
-        journal.advance("backed_up")
-        _compose(cfg, "rm", "-f", "-s", *compose.HONCHO_SERVICES)
-        compose.write_compose_atomically(cfg, doc)
-        journal.advance("removed")
+        if not journal.is_phase_done("backed_up"):
+            if state.get("initialized") and not no_backup:
+                _compose(cfg, "stop", "honcho-api", "honcho-deriver")
+                journal.meta["gen"] = backup_locked(cfg, kind="pre-destroy", scratch=True)[
+                    "generation"
+                ]
+            journal.advance("backed_up")
+        if not journal.is_phase_done("removed"):
+            _compose(cfg, "rm", "-f", "-s", *compose.HONCHO_SERVICES)
+            doc = compose.read_compose_doc(cfg)
+            compose.remove_honcho_blocks(doc)
+            compose.write_compose_atomically(cfg, doc)
+            journal.advance("removed")
         _delete_postgres_dir(cfg)
         for pattern in ("config-*.toml", "api-*.env", "db-*.env"):
             for p in stack_dir(cfg).glob(pattern):
@@ -1536,9 +2007,18 @@ def destroy(
         _state_path(cfg).unlink(missing_ok=True)
         journal.advance("deleted")
         journal.complete()
+        for j in honcho_journals(cfg):
+            if j.op == UP_OP:
+                j.complete()
+        final = journal.meta.get("gen")
     payload = {"destroyed": True, "final_backup": final, "secrets_kept": not purge}
     ui.emit(payload, human="honcho: destroyed" + (f" (final backup {final})" if final else ""))
     return payload
+
+
+def _cluster_dirs(cfg: AgentsConfig) -> list[str]:
+    pg = postgres_dir(cfg)
+    return sorted(p.name for p in pg.glob("c-*")) if pg.is_dir() else []
 
 
 def _remove_runtime_network(cfg: AgentsConfig) -> None:
@@ -1564,10 +2044,11 @@ def _remove_runtime_network(cfg: AgentsConfig) -> None:
             ui.warn(f"Docker network {net_id} still has containers attached; left in place")
 
 
-def _delete_postgres_dir(cfg: AgentsConfig) -> None:
-    """VM-side ``sudo rm`` of ``honcho/postgres`` (subuid-owned clusters),
-    with the same safety checks as an agent's data dir."""
-    target = _vm_path(cfg, postgres_dir(cfg))
+def _delete_postgres_dir(cfg: AgentsConfig, path: Path | None = None) -> None:
+    """VM-side ``sudo rm`` of ``honcho/postgres`` or one cluster in it
+    (subuid-owned), with the same safety checks as an agent's data dir."""
+    path = path or postgres_dir(cfg)
+    target = _vm_path(cfg, path)
     if not _share_mounted(cfg):
         raise RuntimeFailure("the data dir is not mounted in the VM; refusing to delete")
     mounts = _vm(cfg, "findmnt", "-rno", "TARGET")
@@ -1582,8 +2063,8 @@ def _delete_postgres_dir(cfg: AgentsConfig) -> None:
         _vm(cfg, "sudo", "rm", "-rf", "--one-file-system", "--preserve-root=all", "--", target),
         f"deleting {target}",
     )
-    if postgres_dir(cfg).exists():
-        raise RuntimeFailure(f"{postgres_dir(cfg)} still exists after the delete")
+    if path.exists():
+        raise RuntimeFailure(f"{path} still exists after the delete")
 
 
 # ---------------------------------------------------------------- lifecycle hooks (vm / rollback)
@@ -1617,6 +2098,19 @@ def check_snapshot_restore(cfg: AgentsConfig, snapshot: str) -> None:
     state = read_state(cfg)
     if not state.get("initialized"):
         return
+    failed = state.get("failed_upgrade")
+    if failed:
+        raise UserError(
+            f"refusing to restore VM snapshot {snapshot!r}: the last Honcho upgrade failed and its "
+            "database may be partly migrated, so any snapshot could start Honcho on it. Restore "
+            f"Honcho first: `agx honcho restore {failed['generation']}`."
+        )
+    busy = [j.op for j in honcho_journals(cfg) if j.op != BACKUP_OP]
+    if busy:
+        raise UserError(
+            f"refusing to restore VM snapshot {snapshot!r}: an interrupted "
+            f"`agx honcho {busy[0].removeprefix('honcho-')}` is pending; run it again first."
+        )
     rec = (secretfile.read_private_json(_snapshot_record_path(cfg)) or {}).get(snapshot)
     current = {"images": state.get("images"), "cluster": (state.get("cluster") or {}).get("dir")}
     if rec != current:
@@ -1627,8 +2121,8 @@ def check_snapshot_restore(cfg: AgentsConfig, snapshot: str) -> None:
         )
         raise UserError(
             f"refusing to restore VM snapshot {snapshot!r}: {why}, so the restored VM could start "
-            "Honcho containers that don't match the current database. Restore without the VM "
-            "snapshot, or `agx honcho destroy` first."
+            "Honcho containers that don't match the current database. Roll the agent back "
+            "without it (`agx rollback <name> --no-vm-snapshot`), or `agx honcho destroy` first."
         )
 
 
@@ -1643,7 +2137,11 @@ def after_snapshot_restore(cfg: AgentsConfig, *, lock_held: bool) -> None:
         _compose(cfg, "stop", *compose.HONCHO_SERVICES)
         return
     ui.progress("honcho: recreating the stack after the snapshot restore ...")
-    up_locked(cfg, lock_held=lock_held)
+    try:
+        up_locked(cfg, lock_held=lock_held)
+    except Exception as e:
+        # the VM restore itself succeeded; don't turn it into a failure
+        ui.warn(f"honcho did not come back after the snapshot restore ({e}); run `agx honcho up`")
 
 
 def current_blocks(doc: Any) -> dict[str, Any]:
@@ -1677,7 +2175,10 @@ def doctor_rows(cfg: AgentsConfig) -> list[tuple[str, str, str]]:
         return []
     rows: list[tuple[str, str, str]] = []
     failed = state.get("failed_upgrade")
-    journal = pending_journal(cfg)
+    try:
+        journal = pending_journal(cfg)
+    except UserError as e:
+        return [("honcho_journal", "warn", str(e))]
     if failed:
         rows.append(
             (

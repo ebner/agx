@@ -749,6 +749,8 @@ def _stub_snapshot_mp(
 def _saved_snapshot_config(tmp_path: Path, *, backend: str = "multipass") -> Path:
     cfg = _make_config(tmp_path)
     cfg.vm.backend = backend
+    # snapshots hold .agents.lock, which lives in the data dir
+    cfg.paths.host_data_dir.mkdir(parents=True, exist_ok=True)
     config_path = _saved_config(tmp_path)
     cfg_mod.save(cfg, config_path)
     return config_path

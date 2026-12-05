@@ -1102,7 +1102,18 @@ def honcho_service_fragments(
             ],
             "networks": [HONCHO_NETWORK],
             "healthcheck": {
-                "test": ["CMD", "pg_isready", "-U", HONCHO_DB_USER, "-d", HONCHO_DB_NAME],
+                # TCP: on first start the image runs a socket-only temporary
+                # server for initialisation that would already look ready
+                "test": [
+                    "CMD",
+                    "pg_isready",
+                    "-h",
+                    "127.0.0.1",
+                    "-U",
+                    HONCHO_DB_USER,
+                    "-d",
+                    HONCHO_DB_NAME,
+                ],
                 "interval": "5s",
                 "timeout": "5s",
                 "retries": 12,
@@ -1193,6 +1204,42 @@ def remove_honcho_blocks(doc: Any) -> None:
         del doc["networks"]
 
 
+def _service_refs(block: Any) -> tuple[set[str], set[str]]:
+    """(services, networks) a compose service block names: depends_on,
+    links, network_mode/ipc/pid ``service:<x>``, volumes_from, extends and
+    networks. Exact names, never substrings."""
+    services: set[str] = set()
+    networks: set[str] = set()
+    if not isinstance(block, Mapping):
+        return services, networks
+    dep = block.get("depends_on")
+    if isinstance(dep, Mapping):
+        services.update(str(k) for k in dep)
+    elif isinstance(dep, list):
+        services.update(str(x) for x in dep)
+    for link in block.get("links") or []:
+        services.add(str(link).split(":", 1)[0])
+    for key in ("network_mode", "ipc", "pid"):
+        val = str(block.get(key) or "")
+        if val.startswith("service:"):
+            services.add(val.removeprefix("service:"))
+    for vf in block.get("volumes_from") or []:
+        name = str(vf).split(":", 1)[0]
+        if not name.startswith("container"):
+            services.add(name)
+    ext = block.get("extends")
+    if isinstance(ext, Mapping) and ext.get("service"):
+        services.add(str(ext["service"]))
+    elif isinstance(ext, str):
+        services.add(ext)
+    nets = block.get("networks")
+    if isinstance(nets, Mapping):
+        networks.update(str(k) for k in nets)
+    elif isinstance(nets, list):
+        networks.update(str(x) for x in nets)
+    return services, networks
+
+
 def honcho_override_conflicts(override_doc: Any) -> list[str]:
     """Places where ``docker-compose.override.yml`` reaches into the honcho
     stack: a block for a honcho service, a reference to the internal
@@ -1204,11 +1251,11 @@ def honcho_override_conflicts(override_doc: Any) -> list[str]:
         if name in HONCHO_SERVICES:
             found.append(f"services.{name}")
             continue
-        text = dump_compose({"x": block}) if block is not None else ""
-        if HONCHO_NETWORK in text:
-            found.append(f"services.{name}: references network {HONCHO_NETWORK}")
-        if any(f"{svc}" in text for svc in HONCHO_SERVICES):
-            found.append(f"services.{name}: references a honcho service")
+        refs, nets = _service_refs(block)
+        if HONCHO_NETWORK in nets:
+            found.append(f"services.{name}: joins network {HONCHO_NETWORK}")
+        for svc in sorted(refs & set(HONCHO_SERVICES)):
+            found.append(f"services.{name}: references {svc}")
     networks = (override_doc or {}).get("networks") or {}
     if HONCHO_NETWORK in networks:
         found.append(f"networks.{HONCHO_NETWORK}")

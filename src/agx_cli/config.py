@@ -381,6 +381,23 @@ class HonchoModelsConfig(BaseModel):
     dream: str = "z-ai/glm-5.3-flash"
 
 
+def _honcho_endpoint(field: str, v: str) -> str:
+    """An http(s) endpoint without credentials: these URLs end up in the
+    state file, backup manifests and ``status --json``; keys belong in
+    ``agx honcho set-key``."""
+    if not v.startswith(("https://", "http://")):
+        raise ValueError(f"{field} must be an http(s) URL")
+    parts = urlsplit(v)
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ValueError(
+            f"{field} must not contain credentials (user:password@); "
+            "store the key with `agx honcho set-key`"
+        )
+    if parts.query or parts.fragment:
+        raise ValueError(f"{field} must not contain a query string or fragment")
+    return v.rstrip("/")
+
+
 class HonchoEmbeddingConfig(BaseModel):
     """Embedding model. Its identity (model, dims, endpoint) is fixed when
     the database is first initialised — Honcho stores vectors of this exact
@@ -395,6 +412,11 @@ class HonchoEmbeddingConfig(BaseModel):
     # True: embeddings use their own key (``agx honcho set-key --embedding``),
     # so an exhausted LLM budget can't also stop memory search.
     separate_key: bool = False
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_url(cls, v: str) -> str:
+        return _honcho_endpoint("[honcho.embedding].base_url", v) if v else v
 
 
 class HonchoLimitsConfig(BaseModel):
@@ -432,9 +454,7 @@ class HonchoConfig(BaseModel):
     @field_validator("llm_base_url")
     @classmethod
     def _validate_llm_url(cls, v: str) -> str:
-        if not v.startswith(("https://", "http://")):
-            raise ValueError("llm_base_url must be an http(s) URL")
-        return v.rstrip("/")
+        return _honcho_endpoint("llm_base_url", v)
 
     @field_validator("image_tag")
     @classmethod

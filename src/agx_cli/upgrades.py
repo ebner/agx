@@ -535,6 +535,7 @@ def rollback(
     *,
     snapshot_id: str | None = None,
     yes: bool = False,
+    no_vm_snapshot: bool = False,
     config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH,
 ) -> None:
     """Restore an agent from a pre-upgrade snapshot.
@@ -548,6 +549,11 @@ def rollback(
       name; ONLY the VM is restored (host data unchanged).
     - Otherwise: matched by suffix against archive names; if exactly one
       matches, that's used.
+
+    ``no_vm_snapshot``: restore the host archive only, leave the VM disk
+    as it is (the matching VM snapshot holds the old image; with the data
+    dir on the host the archive alone is the agent's state). Needed when a
+    VM snapshot can't be restored, e.g. because Honcho changed since.
 
     Confirms unless ``--yes``.
 
@@ -597,7 +603,20 @@ def rollback(
             else:
                 raise UserError(f"no host snapshot matches {snapshot_id!r} for {name!r}")
 
-    vm_snap_name = snapshot_id if vm_only else _latest_vm_snapshot(cfg.vm.name, name)
+    if vm_only and no_vm_snapshot:
+        raise UserError(f"{snapshot_id!r} is a VM snapshot; --no-vm-snapshot leaves nothing to do")
+    if no_vm_snapshot and cfg.paths.data_dir_in_vm:
+        raise UserError(
+            "--no-vm-snapshot needs the data dir on the host: with --data-dir-in-vm the agent's "
+            "state lives in the VM snapshot"
+        )
+    vm_snap_name = (
+        None
+        if no_vm_snapshot
+        else snapshot_id
+        if vm_only
+        else _latest_vm_snapshot(cfg.vm.name, name)
+    )
     if vm_snap_name:
         from agx_cli import honcho_cmd
 
@@ -893,37 +912,46 @@ def _restore_host_snapshot(cfg: AgentsConfig, archive_path: Path) -> None:
     can't even enter ``<name>/.data`` (and couldn't restore the owners
     if it did), and an unprivileged in-VM one has the same problem.
     ``tar -xf`` auto-detects the zstd compression.
+
+    The archive's ``docker-compose.yml`` is never extracted raw: it is
+    staged first, its Honcho blocks (pins, cluster, env generation of that
+    time, possibly of a since-destroyed stack) are replaced with today's
+    (or dropped), and it is published through the validated atomic write
+    BEFORE anything else is extracted — a compose that doesn't validate
+    aborts the rollback with nothing changed.
     """
     from agx_cli import honcho_cmd
 
     vm_archive = f"/tmp/agx-restore-{os.getpid()}-{uuid.uuid4().hex[:8]}.tar"
     mp.transfer_to_vm(archive_path, cfg.vm.name, vm_archive)
-    # With Honcho installed, the archive's docker-compose.yml predates the
-    # current Honcho blocks (pins, cluster, env generation). Extract it
-    # separately, merge today's Honcho blocks in and publish it through the
-    # validated atomic write — never leave the old blocks in place.
-    keep_honcho = honcho_cmd.is_installed(cfg)
-    blocks = honcho_cmd.current_blocks(compose.read_compose_doc(cfg)) if keep_honcho else None
-    exclude = " --anchored --exclude=docker-compose.yml" if keep_honcho else ""
     try:
-        mp.exec_bash(
-            cfg.vm.name,
-            (
-                f"set -eu\n"
-                f"cd {cfg.paths.vm_agents_root}\n"
-                f"sudo tar -xf {vm_archive} --numeric-owner{exclude}\n"
-            ),
-        )
-        if blocks is not None:
+        listing = mp.exec_bash(cfg.vm.name, f"sudo tar -tf {vm_archive}", check=False)
+        if listing.returncode != 0:
+            raise RuntimeFailure(f"cannot read {archive_path.name}: {listing.stderr.strip()}")
+        members = {ln.strip().removeprefix("./") for ln in listing.stdout.splitlines()}
+        if "docker-compose.yml" in members:
             old = mp.exec_bash(
                 cfg.vm.name,
                 f"sudo tar -xOf {vm_archive} --anchored docker-compose.yml",
                 check=False,
             )
-            if old.returncode == 0 and old.stdout:
-                doc = compose._yaml().load(old.stdout)
-                honcho_cmd.merge_blocks(doc, blocks)
-                compose.write_compose_atomically(cfg, doc)
+            if old.returncode != 0 or not old.stdout.strip():
+                raise RuntimeFailure(
+                    f"could not extract docker-compose.yml from {archive_path.name}; "
+                    "nothing was restored"
+                )
+            doc = compose._yaml().load(old.stdout)
+            honcho_cmd.merge_blocks(doc, honcho_cmd.current_blocks(compose.read_compose_doc(cfg)))
+            compose.write_compose_atomically(cfg, doc)
+        mp.exec_bash(
+            cfg.vm.name,
+            (
+                f"set -eu\n"
+                f"cd {cfg.paths.vm_agents_root}\n"
+                f"sudo tar -xf {vm_archive} --numeric-owner "
+                f"--anchored --exclude=docker-compose.yml\n"
+            ),
+        )
     finally:
         mp.exec_in_vm(cfg.vm.name, "rm", "-f", vm_archive, check=False)
 
@@ -1049,6 +1077,7 @@ def _vm_snapshot(cfg: AgentsConfig, name: str, *, config_path: Path) -> str:
         yes=True,
         emit=False,
         config_path=config_path,
+        lock_held=True,  # upgrade holds .agents.lock around its snapshot phases
     )
 
 

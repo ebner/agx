@@ -62,18 +62,34 @@ state, so VM snapshots, rollback and rebuild don't touch it.
 
 ### What `up` checks
 
-`up` runs in journaled phases; an interrupted run resumes when you run it again.
-
 - **Image pins** are resolved once (`ghcr.io/plastic-labs/honcho` for api and deriver, one digest;
   `pgvector/pgvector:pg15` for the database) and reused on every later `up`.
 - **The database directory is checked before the database starts.** An initialised deployment
   refuses a missing, empty or different database cluster instead of letting Postgres create an
-  empty one in its place (the bind mount also never creates a missing directory).
+  empty one in its place (the bind mount also never creates a missing directory). agx reads the
+  cluster's identity and Postgres version with a read-only, throwaway container first, so a wrong
+  directory is never started (and crash-recovered) as the database. After a `vm rebuild` whose new
+  VM maps the database user to a different subuid, agx hands the files over once.
 - **Migrations run only in agx's own jobs**, never when a container starts.
 - **The configuration Honcho actually loaded is compared with what agx rendered**, in both the api
   and the deriver: models, endpoints, thinking settings, output caps, authentication on,
   webhooks/telemetry/metrics/experimental features off. Any difference stops the service.
 - **An unauthenticated write must be refused** before the api counts as up.
+- **The api starts last.** It is the only way in for clients, so nothing is accepted from one
+  before every other check has passed; a service that fails a check (or is interrupted while
+  being checked) is stopped again.
+
+### Interrupted commands
+
+Every `agx honcho` command records its progress in a journal, and every one of them first settles
+whatever an earlier command left unfinished (Ctrl-C, a crash, a power cut):
+
+- an interrupted **backup** is discarded, so it never counts as a generation;
+- an interrupted **restore** is rolled back: the current database was never touched before the
+  switch-over, so nothing changed;
+- an upgrade interrupted **while migrating** is recorded as failed (see [Upgrading](#upgrading));
+- an interrupted **`up`** or **`destroy`** continues when you run it again. Until then the other
+  commands refuse; `restore` and `destroy` may replace an unfinished `up`.
 
 ## Choosing models
 
@@ -149,39 +165,58 @@ a client gives up.
 ## Backups and restore
 
 Backups are **generations** in `<data-dir>/backups/honcho/<generation>/`: a `pg_dump` taken as the
-database's own user, decoded completely after writing, checksummed across the copy to the host,
-and a `manifest.json` written last (images, schema revision, embedding model, row counts). Only a
-generation with a manifest counts.
+database's own user, decoded completely after writing, with its rows counted in the dump itself
+(so the counts match the dump exactly, also while Honcho keeps writing), checksummed across the
+copy to the host and flushed to disk, and a `manifest.json` written last (images, the database's
+schema revision, embedding model, row counts). Only a generation with a manifest counts.
 
 - `agx honcho backup` takes a manual generation; `agx export --all` (and therefore `export-cron`)
-  takes a routine one. With the stack stopped, only the database is started for the dump.
+  takes a routine one, always into `backups/honcho/`, also with `--to`: a generation restores only
+  next to this deployment's `honcho/secrets.json`, and `keep_backups` is counted there. With the
+  stack stopped, only the database is started for the dump.
 - `[honcho].keep_backups` (default 28) routine generations are kept. Manual, pre-upgrade and
   pre-destroy generations are never deleted by agx.
 - The live database directory carries a `CACHEDIR.TAG`, so `borg`/`restic`/`tar` with
   `--exclude-caches` skip it: a file copy of a running database isn't consistent. Back up
   `backups/honcho/` and `honcho/secrets.json` instead.
-- `agx honcho restore <generation|latest>` stops the stack, restores into a **new** database
-  directory, checks schema and row counts, and starts everything at the generation's image
-  versions. The previous directory stays (`status` lists it under `retired_clusters`).
+- `agx honcho restore <generation|latest>` restores into a **new** database directory, in a
+  throwaway container without network, while the current stack keeps running. Only when schema
+  revision, vector sizes and row counts match the manifest does it stop the stack, switch over and
+  start everything at the generation's image versions. The previous directory stays (`status`
+  lists it under `retired_clusters`). If anything fails before the switch, nothing changed; the
+  unfinished directory is listed under `abandoned_clusters` (`destroy` removes it with the rest).
+- After `agx honcho destroy` (which keeps secrets and backups), `restore` brings the data back.
 - A generation only restores into the deployment it came from: it needs the same
   `honcho/secrets.json` (signing secret, database password). Keep that file in your host backup.
 
 ## Upgrading
 
 `agx honcho up --upgrade` moves to `[honcho].image_tag` (or `--tag vX.Y.Z`, which also updates the
-config). It stops the api and deriver, takes a verified pre-upgrade backup **and restores it into a
-scratch database** as proof, migrates with the new image, and starts everything through the usual
-checks. If anything fails, the api and deriver stay stopped, `up` refuses, and the message names the
-generation to restore: `agx honcho restore <generation>` brings back the old version and data.
+config). It runs the same checks as `up` first (embedding model, override file), stops the api and
+deriver, takes a verified pre-upgrade backup **and restores it into a scratch database** as proof,
+migrates with the new image, and starts everything through the usual checks.
+
+If it fails before migrating, nothing changed: `agx honcho up` starts the old version again. If it
+fails while migrating or afterwards, or is interrupted there (Ctrl-C, a crash), the database may be
+partly migrated: the api and deriver stay stopped, `up` and VM snapshot restores refuse, and the
+message names the pre-upgrade generation. Then either
+
+- `agx honcho restore <generation>` brings back the old version and data, or
+- `agx honcho up --upgrade` tries again, to the same or a newer version, once the cause is fixed
+  (the first failure's generation stays the restore point). Going back to the old version by tag
+  is refused; that is what the restore is for.
 
 ## With rollback, snapshots and rebuild
 
-- **Agent rollback** restores an old `docker-compose.yml` from its snapshot; agx merges today's
-  Honcho services back in before writing it.
+- **Agent rollback** restores an old `docker-compose.yml` from its snapshot; agx replaces the
+  Honcho services in it with today's (or drops them, after a `destroy`) before writing it.
 - **VM snapshots** contain Docker's container state. agx records the Honcho versions each snapshot
   carries, and refuses to restore a VM snapshot whose Honcho containers don't match the current
-  database (taken before an upgrade, or before Honcho was installed). After an allowed restore the
-  stack is recreated with the current settings.
+  database (taken before an upgrade, or before Honcho was installed), or any VM snapshot while an
+  upgrade has failed or a Honcho command is unfinished. To roll an agent back anyway, restore only
+  its archive: `agx rollback <name> --no-vm-snapshot`. After an allowed restore the stack is
+  recreated with the current settings; if that fails, the restore still counts and agx tells you
+  to run `agx honcho up`.
 - **`agx vm rebuild`** brings Honcho back on the new VM before the agents start.
 - **`agx vm destroy`** leaves Honcho's data, secrets and backups on the host; `agx honcho up`
   after `agx vm init` brings the stack back.
@@ -191,13 +226,18 @@ generation to restore: `agx honcho restore <generation>` brings back the old ver
 
 `agx honcho destroy` takes a verified final backup (also with `--yes`; skip it with `--no-backup`),
 removes the services, their network and the database directories, and keeps `honcho/secrets.json`
-and every backup generation. `--purge` also removes the secrets. agx never deletes
-`backups/honcho/`.
+and every backup generation. `--purge` also removes the secrets; without them no generation can be
+restored any more, so keep a copy in your host backup first. agx never deletes `backups/honcho/`.
+An interrupted `destroy` continues, with its original options, when you run it again. If
+`.honcho-state.json` is lost, agx can't identify the database, so `destroy` needs `--no-backup`.
 
 ## Security
 
 - Authentication is always on; agx generates the signing secret and never regenerates it for an
   existing database (that would lock agx out of its own database).
+- Endpoint URLs (`llm_base_url`, `[honcho.embedding].base_url`) may not carry credentials or a query
+  string: they appear in the state file, backup manifests and `status --json`. Keys go through
+  `agx honcho set-key`. Log output and error messages are scrubbed of database passwords and keys.
 - The database container gets only its own password; the LLM key and signing secret reach only the
   api and deriver, through generated env files (mode 0600).
 - Honcho's experimental ingest features, webhooks, telemetry, metrics and error reporting are off.
@@ -214,6 +254,8 @@ roll back an unrelated agent upgrade): `honcho_running`, `honcho_config`, `honch
 |---|---|
 | `up`: "resolved a different config than agx rendered" | Something overrides agx's rendered config (an extra env var, a changed default upstream). The message names the field. |
 | `up`: "Refusing to start an empty database in its place" | The database directory is missing or empty although the deployment was initialised (data dir not mounted, directory deleted). Bring it back or restore a generation. |
-| `up`: "the last Honcho upgrade failed" | Restore the named pre-upgrade generation. |
+| `up`: "the last Honcho upgrade failed" | Restore the named pre-upgrade generation, or retry with `agx honcho up --upgrade`. |
+| "an interrupted `agx honcho up`/`destroy` is pending" | Run that command again to finish it. |
+| "the journal … is unreadable" | agx won't guess what an interrupted command did. Check `agx honcho status`, then move the file out of `<data-dir>/.journal/`. |
 | `up`: "no LLM API key stored" | `agx honcho set-key`. |
 | `docker-compose.override.yml reaches into the Honcho stack` | agx never edits the override file; remove the listed entries. |

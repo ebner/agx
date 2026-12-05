@@ -713,7 +713,9 @@ def test_export_all_attempts_everything_and_reports_failures(
     monkeypatch.setattr(honcho_cmd, "read_state", lambda cfg: {"initialized": True})
     calls: list[str] = []
     monkeypatch.setattr(
-        honcho_cmd, "backup", lambda **kw: calls.append(kw["kind"]) or {"generation": "g-x"}
+        honcho_cmd,
+        "backup",
+        lambda **kw: calls.append(kw["kind"]) or {"generation": "g-x", "path": "/b/g-x"},
     )
     with pytest.raises(RuntimeFailure, match="1 export"):
         export_cmd.export_all(config_path=p)

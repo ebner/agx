@@ -885,21 +885,33 @@ def agents_upgrade(
     default=None,
     help="Pick a specific pre-upgrade archive name (default: latest).",
 )
+@click.option(
+    "--no-vm-snapshot",
+    is_flag=True,
+    help="Restore the host archive only; leave the VM disk as it is.",
+)
 @click.option("-y", "--yes", "yes_local", is_flag=True, help="Skip the confirmation prompt.")
 @click.pass_context
 def agents_rollback(
-    ctx: click.Context, name: str, snapshot_id: str | None, yes_local: bool
+    ctx: click.Context,
+    name: str,
+    snapshot_id: str | None,
+    no_vm_snapshot: bool,
+    yes_local: bool,
 ) -> None:
     """Restore an agent from a pre-upgrade snapshot.
 
     Without ``--snapshot``, the latest archive under ``<data-dir>/.upgrades/``
     is used. Pass ``--snapshot <name>`` (the full archive name or a unique
-    part of it, e.g. the timestamp) to pick a specific one.
+    part of it, e.g. the timestamp) to pick a specific one. The matching VM
+    snapshot is restored too, unless ``--no-vm-snapshot`` (needed when Honcho
+    changed since the snapshot was taken).
     """
     _run(
         upgrades.rollback,
         name,
         snapshot_id=snapshot_id,
+        no_vm_snapshot=no_vm_snapshot,
         yes=yes_local or ctx.obj.get("yes", False),
     )
 

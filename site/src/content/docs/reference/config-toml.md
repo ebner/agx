@@ -91,7 +91,7 @@ The Honcho memory server (see [Honcho](/agx/how-to/honcho/)). Changes take effec
 | Key | Default | Meaning |
 |---|---|---|
 | `image_tag` | `"v3.8.0"` | Honcho release; pinned to its digest on the first `up`. |
-| `llm_base_url` | `"https://openrouter.ai/api/v1"` | OpenAI-compatible endpoint for every LLM role. An `http://` URL counts as local and needs no key. |
+| `llm_base_url` | `"https://openrouter.ai/api/v1"` | OpenAI-compatible endpoint for every LLM role. An `http://` URL counts as local and needs no key. No credentials or query string in the URL (keys go through `agx honcho set-key`). |
 | `keep_backups` | `28` | Routine backup generations kept in `backups/honcho/`; manual, pre-upgrade and pre-destroy ones are never pruned. |
 | `backup_max_age_hours` | `26` | `agx doctor` warns when the newest generation is older. |
 
@@ -109,7 +109,7 @@ The Honcho memory server (see [Honcho](/agx/how-to/honcho/)). Changes take effec
 |---|---|---|
 | `model` | `"baai/bge-m3"` | Embedding model. |
 | `dims` | `1024` | Vector size (≤ 2000). |
-| `base_url` | `""` | Empty = `llm_base_url`. |
+| `base_url` | `""` | Empty = `llm_base_url`. Same URL rules. |
 | `separate_key` | `false` | `true`: embeddings use their own key (`agx honcho set-key --embedding`). |
 
 `[honcho.limits]` — output-token caps per call:

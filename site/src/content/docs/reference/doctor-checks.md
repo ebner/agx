@@ -37,7 +37,7 @@ Per-agent checks are named after the agent, for example `coder.version`. Checks 
 | `honcho_running` | Once Honcho is installed: `warn` when one of its containers isn't running or healthy (quiet after `agx honcho down`). |
 | `honcho_config` | `warn` when the configuration Honcho loaded differs from what agx rendered from `[honcho]` (names the field). |
 | `honcho_backup` | `warn` when there is no backup generation yet, or the newest is older than `[honcho].backup_max_age_hours`. |
-| `honcho_journal` | `warn` on an interrupted Honcho operation, or a failed upgrade (names the generation to restore). |
+| `honcho_journal` | `warn` on an interrupted Honcho operation, an unreadable Honcho journal, or a failed upgrade (names the generation to restore). |
 | `tailscale` | After `agx tailscale up`: `warn` when the VM isn't connected to the tailnet. |
 | `<name>.host_view` | A registered `agx access mount` view that isn't mounted, or is stale. |
 

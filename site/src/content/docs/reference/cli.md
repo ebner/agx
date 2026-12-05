@@ -1221,12 +1221,14 @@ Usage: agx rollback [OPTIONS] NAME
 
   Without ``--snapshot``, the latest archive under ``<data-dir>/.upgrades/`` is used. Pass
   ``--snapshot <name>`` (the full archive name or a unique part of it, e.g. the timestamp) to pick a
-  specific one.
+  specific one. The matching VM snapshot is restored too, unless ``--no-vm-snapshot`` (needed when
+  Honcho changed since the snapshot was taken).
 
 Options:
-  --snapshot TEXT  Pick a specific pre-upgrade archive name (default: latest).
-  -y, --yes        Skip the confirmation prompt.
-  -h, --help       Show this message and exit.
+  --snapshot TEXT   Pick a specific pre-upgrade archive name (default: latest).
+  --no-vm-snapshot  Restore the host archive only; leave the VM disk as it is.
+  -y, --yes         Skip the confirmation prompt.
+  -h, --help        Show this message and exit.
 ```
 
 ## agx secret

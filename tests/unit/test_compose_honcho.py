@@ -100,7 +100,41 @@ def test_override_conflicts() -> None:
         }
     )
     assert "services.honcho-db" in found
-    assert any("references network" in f for f in found)
-    assert any("references a honcho service" in f for f in found)
+    assert f"services.coder: joins network {compose.HONCHO_NETWORK}" in found
+    assert "services.coder: references honcho-api" in found
     assert f"networks.{compose.HONCHO_NETWORK}" in found
     assert compose.honcho_override_conflicts(None) == []
+
+
+def test_override_conflicts_match_names_exactly() -> None:
+    """A value that merely contains a Honcho name is not a reference."""
+    assert (
+        compose.honcho_override_conflicts(
+            {
+                "services": {
+                    "coder": {
+                        "environment": {"NOTE": "talks to honcho-api later"},
+                        "depends_on": {"honcho-api-proxy": {"condition": "service_started"}},
+                        "networks": ["agx-honcho-internal-2"],
+                    }
+                }
+            }
+        )
+        == []
+    )
+    found = compose.honcho_override_conflicts(
+        {
+            "services": {
+                "a": {"network_mode": "service:honcho-db"},
+                "b": {"volumes_from": ["honcho-deriver:ro"]},
+                "c": {"links": ["honcho-api:memory"]},
+                "d": {"depends_on": {"honcho-db": {"condition": "service_healthy"}}},
+            }
+        }
+    )
+    assert found == [
+        "services.a: references honcho-db",
+        "services.b: references honcho-deriver",
+        "services.c: references honcho-api",
+        "services.d: references honcho-db",
+    ]

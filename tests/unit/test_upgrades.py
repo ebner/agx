@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tarfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 import zstandard
@@ -582,7 +583,13 @@ def test_restore_host_snapshot_extracts_as_root_inside_vm(
     archive.parent.mkdir(exist_ok=True)
     archive.write_bytes(b"")
     transfer = mocker.patch("agx_cli.mp.transfer_to_vm", return_value=_ok())
-    exec_bash = mocker.patch("agx_cli.mp.exec_bash", side_effect=RuntimeFailure("tar: exploded"))
+
+    def bash(vm: str, script: str, **kw: object) -> MpResult:
+        if "tar -tf" in script:
+            return _ok("coder/\ncoder/marker.txt\n")  # no compose in this archive
+        raise RuntimeFailure("tar: exploded")
+
+    exec_bash = mocker.patch("agx_cli.mp.exec_bash", side_effect=bash)
     exec_in_vm = mocker.patch("agx_cli.mp.exec_in_vm", return_value=_ok())
 
     with pytest.raises(RuntimeFailure):
@@ -593,7 +600,108 @@ def test_restore_host_snapshot_extracts_as_root_inside_vm(
     script = exec_bash.call_args.args[1]
     assert f"cd {cfg.paths.vm_agents_root}\n" in script
     assert f"sudo tar -xf {vm_tmp} --numeric-owner" in script
+    assert "--exclude=docker-compose.yml" in script  # the compose is staged, never raw
     assert exec_in_vm.call_args.args[1:] == ("rm", "-f", vm_tmp)
+
+
+_OLD_COMPOSE = """services:
+  hermes-coder:
+    image: nousresearch/hermes-agent:v0.21.0
+  honcho-db:
+    image: pgvector/pgvector@sha256:old
+networks:
+  agx-honcho-internal:
+    internal: true
+"""
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_restore_host_snapshot_stages_compose_with_todays_honcho(
+    with_coder: Path, mocker, cfg: AgentsConfig, installed: bool
+) -> None:
+    """An archive taken while Honcho was installed carries Honcho blocks of
+    that time (env files a later destroy deleted): they are replaced with
+    today's, or dropped, and the compose is published BEFORE the data."""
+    from agx_cli import honcho_cmd
+
+    archive = cfg.paths.host_data_dir / ".upgrades" / "coder-20260512T120000Z.tar.zst"
+    archive.parent.mkdir(exist_ok=True)
+    archive.write_bytes(b"")
+    mocker.patch("agx_cli.mp.transfer_to_vm", return_value=_ok())
+    mocker.patch("agx_cli.mp.exec_in_vm", return_value=_ok())
+    order: list[str] = []
+
+    def bash(vm: str, script: str, **kw: object) -> MpResult:
+        if "tar -tf" in script:
+            return _ok("docker-compose.yml\ncoder/\n")
+        if "-xOf" in script:
+            return _ok(_OLD_COMPOSE)
+        order.append("extract")
+        return _ok()
+
+    mocker.patch("agx_cli.mp.exec_bash", side_effect=bash)
+    today = {
+        "services": {"honcho-db": {"image": "pgvector/pgvector@sha256:new"}} if installed else {},
+        "network": None,
+    }
+    mocker.patch.object(honcho_cmd, "current_blocks", return_value=today)
+    written: list[Any] = []
+    mocker.patch(
+        "agx_cli.compose.write_compose_atomically",
+        side_effect=lambda cfg, doc: (order.append("compose"), written.append(doc)),
+    )
+
+    upgrades._restore_host_snapshot(cfg, archive)
+
+    assert order == ["compose", "extract"]
+    services = written[0]["services"]
+    assert "hermes-coder" in services
+    if installed:
+        assert services["honcho-db"]["image"] == "pgvector/pgvector@sha256:new"
+    else:
+        assert "honcho-db" not in services
+        assert "agx-honcho-internal" not in (written[0].get("networks") or {})
+
+
+def test_restore_host_snapshot_unreadable_compose_restores_nothing(
+    with_coder: Path, mocker, cfg: AgentsConfig
+) -> None:
+    archive = cfg.paths.host_data_dir / ".upgrades" / "coder-20260512T120000Z.tar.zst"
+    archive.parent.mkdir(exist_ok=True)
+    archive.write_bytes(b"")
+    mocker.patch("agx_cli.mp.transfer_to_vm", return_value=_ok())
+    mocker.patch("agx_cli.mp.exec_in_vm", return_value=_ok())
+    scripts: list[str] = []
+
+    def bash(vm: str, script: str, **kw: object) -> MpResult:
+        scripts.append(script)
+        if "tar -tf" in script:
+            return _ok("docker-compose.yml\n")
+        return MpResult(stdout="", stderr="tar: broken", returncode=2)
+
+    mocker.patch("agx_cli.mp.exec_bash", side_effect=bash)
+    with pytest.raises(RuntimeFailure, match="nothing was restored"):
+        upgrades._restore_host_snapshot(cfg, archive)
+    assert not any("tar -xf" in s for s in scripts)
+
+
+def test_rollback_no_vm_snapshot_skips_the_vm(with_coder: Path, mocker, cfg: AgentsConfig) -> None:
+    upgrades_dir = cfg.paths.host_data_dir / ".upgrades"
+    upgrades_dir.mkdir(exist_ok=True)
+    (upgrades_dir / "coder-20260512T120000Z.tar.zst").write_bytes(b"")
+    latest = mocker.patch("agx_cli.upgrades._latest_vm_snapshot", return_value="pre-upgrade-x")
+    mocker.patch("agx_cli.upgrades._save_pre_rollback_state", return_value=[])
+    restore_host = mocker.patch("agx_cli.upgrades._restore_host_snapshot")
+    restore_vm = mocker.patch("agx_cli.vm.restore_snapshot")
+    mocker.patch("agx_cli.compose_runner.stop", return_value=_ok())
+    mocker.patch("agx_cli.compose_runner.up", return_value=_ok())
+    mocker.patch("agx_cli.ui.emit")
+
+    upgrades.rollback("coder", yes=True, no_vm_snapshot=True, config_path=with_coder)
+
+    restore_host.assert_called_once()
+    restore_vm.assert_not_called()
+    latest.assert_not_called()
 
 
 def test_rollback_aborts_without_confirmation(with_coder: Path, mocker, cfg: AgentsConfig) -> None:
