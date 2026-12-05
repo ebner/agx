@@ -187,6 +187,7 @@ src/agx_cli/
   templates.py    # bootstrap script body, sandbox Dockerfile, fallback image tags
 scripts/vm-bootstrap.sh   # idempotent rootless Docker + Node-less / Codex-less setup; emits BOOTSTRAP_OK line
 scripts/gen_cli_reference.py  # click tree → site/src/content/docs/reference/cli.md (drift-tested in pytest)
+bench/honcho/             # Honcho model bench: synthetic family dataset + harness (local Honcho stack, judge, analysis). Invented data only, never real chats; results/ gitignored. Not part of the package, not under mypy.
 site/                     # the docs site (Astro Starlight, pnpm) — see "Docs site" below
 ```
 

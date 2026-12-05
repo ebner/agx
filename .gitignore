@@ -42,3 +42,9 @@ site/dist/
 site/.astro/
 site/src/content/docs/changelog.md
 .playwright-mcp/
+
+# Honcho bench: run output (DB snapshots, container logs)
+bench/honcho/results/
+bench/honcho/stack/fair-*.env
+bench/honcho/stack/dream-*.env
+bench/honcho/stack/or-*.env

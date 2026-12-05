@@ -13,6 +13,9 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 - Agent containers get `pids_limit` (`[defaults].agent_pids_limit`, default 4096), so a fork bomb or runaway tool loop in one agent can't exhaust the VM's process table for the others. **reseat**
 - Hermes containers no longer get the rootless Docker socket or `DOCKER_HOST`. Anyone who gets root in an agent container could use it to control the whole Docker daemon, and through it every agent's data and secrets (on `bare_metal`: the host user's files). Nothing else in the agent could use it. **reseat**; until then `agx doctor` warns (`<name>.docker_socket`).
 
+### Added
+- `bench/honcho/`: a reproducible benchmark for choosing the LLMs and embedding model behind a self-hosted Honcho memory server. It runs a synthetic, multilingual family chat history (invented people only) through a local Honcho stack and measures fact extraction, answer accuracy, dream quality, leaks between family members, execution time and cost per model. See its README.
+
 ### Changed
 - The documentation is now a website, https://ebner.github.io/agx/, built from `site/` and published with each release. The runbook and tutorial are split into task-sized pages, with recommended setups, diagrams, and a CLI reference generated from the CLI itself. The `docs/` directory only points there; error messages and `pyproject.toml` link to the site.
 - `agx doctor` fails a Hermes agent set to `terminal.backend: docker`: Hermes' docker sandbox doesn't work under agx, so the agent's terminal tools fail. The check used to fail with a "permission denied" from `docker ps` instead.

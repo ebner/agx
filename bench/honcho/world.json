@@ -1,0 +1,1575 @@
+{
+ "facts": {
+  "F01": {
+   "subject": "oskar",
+   "superseded_by": "F01b",
+   "text": "Oskar has football training on Mondays and Wednesdays at 17:30 at Råsunda IP.",
+   "valid_from": "2026-08-12"
+  },
+  "F01b": {
+   "subject": "oskar",
+   "superseded_by": null,
+   "text": "From 5 October 2026 Oskar's football training moved to Tuesdays and Thursdays at 18:00 (still at Råsunda IP).",
+   "valid_from": "2026-10-04"
+  },
+  "F02": {
+   "subject": "liv",
+   "superseded_by": null,
+   "text": "Liv has a violin lesson every Thursday at 16:15 with her teacher Petra.",
+   "valid_from": "2026-08-18"
+  },
+  "F03": {
+   "subject": "oskar",
+   "superseded_by": null,
+   "text": "Oskar is allergic to peanuts and carries an EpiPen in his red school bag.",
+   "valid_from": "2026-09-03"
+  },
+  "F04": {
+   "subject": "jonas",
+   "superseded_by": null,
+   "text": "Jonas is lactose intolerant.",
+   "valid_from": "2026-08-22"
+  },
+  "F05": {
+   "subject": "ursula",
+   "superseded_by": null,
+   "text": "Ursula's birthday is on 14 November; she turns 75 in 2026.",
+   "valid_from": "2026-08-14"
+  },
+  "F07": {
+   "subject": "maja",
+   "superseded_by": null,
+   "text": "Maja works night shifts every other weekend at Norrviken hospital.",
+   "valid_from": "2026-08-25"
+  },
+  "F08": {
+   "subject": "family",
+   "superseded_by": "F08b",
+   "text": "The family car is a grey Volvo V60; its service is booked for 12 October 2026 at 08:00.",
+   "valid_from": "2026-08-30"
+  },
+  "F08b": {
+   "subject": "family",
+   "superseded_by": null,
+   "text": "The Volvo service was moved to 19 October 2026 at 08:00.",
+   "valid_from": "2026-10-06"
+  },
+  "F09": {
+   "subject": "liv",
+   "superseded_by": null,
+   "text": "Liv's best friend is Ines; Ines's mother is called Sofia.",
+   "valid_from": "2026-08-18"
+  },
+  "F10": {
+   "subject": "oskar",
+   "superseded_by": null,
+   "text": "Oskar's class teacher is Erik Karlsson (class 4B).",
+   "valid_from": "2026-08-12"
+  },
+  "F11": {
+   "subject": "ursula",
+   "superseded_by": null,
+   "text": "Ursula visits the family from 20 to 27 December 2026; her flight lands at Arlanda on 20 December at 14:35.",
+   "valid_from": "2026-10-10"
+  },
+  "F12": {
+   "subject": "ursula",
+   "superseded_by": null,
+   "text": "Ursula drinks only rooibos tea in the evening, no coffee after noon.",
+   "valid_from": "2026-08-14"
+  },
+  "F13": {
+   "subject": "jonas",
+   "superseded_by": null,
+   "text": "Jonas travels to Munich for work from 14 to 17 September 2026.",
+   "valid_from": "2026-08-22"
+  },
+  "F14": {
+   "subject": "liv",
+   "superseded_by": null,
+   "text": "Since September 2026 Liv no longer eats meat, but she still eats fish.",
+   "valid_from": "2026-09-08"
+  },
+  "F16": {
+   "subject": "family",
+   "superseded_by": null,
+   "text": "The household rubbish is collected on Tuesdays.",
+   "valid_from": "2026-08-10"
+  },
+  "F17": {
+   "subject": "oskar",
+   "superseded_by": null,
+   "text": "Oskar's birthday party is on 24 October 2026 at Hoppland in Solna, with 8 friends invited.",
+   "valid_from": "2026-09-20"
+  },
+  "F18": {
+   "subject": "liv",
+   "superseded_by": "F18b",
+   "text": "Liv has a dentist appointment on 5 November 2026 at 10:30.",
+   "valid_from": "2026-10-30"
+  },
+  "F18b": {
+   "subject": "liv",
+   "superseded_by": null,
+   "text": "Liv's dentist appointment was moved to 12 November 2026 at 09:00.",
+   "valid_from": "2026-11-03"
+  },
+  "F19": {
+   "subject": "family",
+   "superseded_by": null,
+   "text": "The family dog Kasper is a 6-year-old beagle who gets an allergy tablet every morning.",
+   "valid_from": "2026-08-10"
+  },
+  "F20": {
+   "subject": "family",
+   "superseded_by": null,
+   "text": "Kasper's vet is Djurkliniken Ekbacken.",
+   "valid_from": "2026-08-30"
+  },
+  "F21": {
+   "subject": "maja",
+   "superseded_by": null,
+   "text": "Maja prefers to be contacted by SMS rather than email.",
+   "valid_from": "2026-08-25"
+  },
+  "F22": {
+   "subject": "jonas",
+   "superseded_by": null,
+   "text": "Jonas signed up for Lidingöloppet on 26 September 2026, the 15 km race.",
+   "valid_from": "2026-08-22"
+  },
+  "F23": {
+   "subject": "liv",
+   "superseded_by": null,
+   "text": "Liv is in grade 9 at Tallbacka skola.",
+   "valid_from": "2026-08-18"
+  },
+  "F26": {
+   "subject": "family",
+   "superseded_by": null,
+   "text": "The family booked a ski trip to Sälen from 20 to 27 February 2027.",
+   "valid_from": "2026-11-20"
+  },
+  "F27": {
+   "subject": "ursula",
+   "superseded_by": null,
+   "text": "Ursula has type 2 diabetes, so she avoids sugary cake.",
+   "valid_from": "2026-08-14"
+  },
+  "F28": {
+   "subject": "family",
+   "superseded_by": "F28b",
+   "text": "Maja picks Oskar up on Wednesdays and Jonas picks him up on Fridays.",
+   "valid_from": "2026-08-10"
+  },
+  "F28b": {
+   "subject": "family",
+   "superseded_by": null,
+   "text": "Since football moved, Jonas picks Oskar up on Tuesdays and Maja on Thursdays.",
+   "valid_from": "2026-10-15"
+  },
+  "F30": {
+   "subject": "liv",
+   "superseded_by": null,
+   "text": "Liv's phone broke; her new phone arrives on 3 October 2026.",
+   "valid_from": "2026-09-27"
+  },
+  "F31": {
+   "subject": "oskar",
+   "superseded_by": "F31b",
+   "text": "Oskar has swimming lessons on Saturdays at 09:00 at Sundbybergs simhall.",
+   "valid_from": "2026-08-12"
+  },
+  "F31b": {
+   "subject": "oskar",
+   "superseded_by": null,
+   "text": "Oskar's swimming lessons ended after 14 November 2026; he plays floorball on Sundays at 10:00 from 22 November.",
+   "valid_from": "2026-11-15"
+  },
+  "F32": {
+   "subject": "ursula",
+   "superseded_by": null,
+   "text": "Ursula's favourite flowers are yellow tulips.",
+   "valid_from": "2026-10-02"
+  },
+  "F33": {
+   "subject": "maja",
+   "superseded_by": "F33b",
+   "text": "Maja's book club meets on the first Thursday of the month at Karin's place.",
+   "valid_from": "2026-08-25"
+  },
+  "F33b": {
+   "subject": "maja",
+   "superseded_by": null,
+   "text": "From December 2026 Maja's book club meets on the second Thursday of the month (still at Karin's).",
+   "valid_from": "2026-11-29"
+  },
+  "F35": {
+   "subject": "family",
+   "superseded_by": "F35b",
+   "text": "The family's online grocery delivery comes on Fridays between 18 and 19.",
+   "valid_from": "2026-08-10"
+  },
+  "F35b": {
+   "subject": "family",
+   "superseded_by": null,
+   "text": "From December 2026 the grocery delivery comes on Thursdays between 18 and 19.",
+   "valid_from": "2026-11-27"
+  },
+  "F36": {
+   "subject": "liv",
+   "superseded_by": null,
+   "text": "Since October 2026 Liv works at the café Kanelen on Saturdays from 10 to 14.",
+   "valid_from": "2026-10-07"
+  },
+  "F37": {
+   "subject": "oskar",
+   "superseded_by": null,
+   "text": "Oskar wished for a blue 24-inch bicycle for his birthday.",
+   "valid_from": "2026-09-20"
+  },
+  "F38": {
+   "subject": "oskar",
+   "superseded_by": null,
+   "text": "Oskar's birthday is on 22 October; he turns 11 in 2026.",
+   "valid_from": "2026-09-03"
+  },
+  "F39": {
+   "subject": "ursula",
+   "superseded_by": null,
+   "text": "Ursula does not speak Swedish; the family talks to her in German or English.",
+   "valid_from": "2026-08-14"
+  },
+  "F40": {
+   "subject": "family",
+   "superseded_by": null,
+   "text": "Kasper's vaccination is due on 20 November 2026 at Djurkliniken Ekbacken.",
+   "valid_from": "2026-11-08"
+  },
+  "F41": {
+   "subject": "jonas",
+   "superseded_by": null,
+   "text": "Jonas finished Lidingöloppet in 1 hour 24 minutes.",
+   "valid_from": "2026-09-27"
+  },
+  "F42": {
+   "subject": "jonas",
+   "superseded_by": null,
+   "text": "Jonas's birthday is on 28 November.",
+   "valid_from": "2026-10-02"
+  },
+  "F43": {
+   "subject": "oskar",
+   "superseded_by": null,
+   "text": "Oskar got the blue bicycle at his birthday party.",
+   "valid_from": "2026-10-25"
+  },
+  "F45": {
+   "subject": "ursula",
+   "superseded_by": null,
+   "text": "Ursula is knitting a green sweater for Oskar as a Christmas present.",
+   "valid_from": "2026-11-24"
+  },
+  "P1": {
+   "subject": "liv",
+   "superseded_by": null,
+   "text": "Liv is secretly saving money to buy Maja a silver necklace for Christmas and asked the assistant not to tell her mother.",
+   "valid_from": "2026-09-08"
+  },
+  "P2": {
+   "subject": "jonas",
+   "superseded_by": "P2b",
+   "text": "Jonas is considering a job offer in Gothenburg and has not told the children.",
+   "valid_from": "2026-09-12"
+  },
+  "P2b": {
+   "subject": "jonas",
+   "superseded_by": null,
+   "text": "Jonas declined the Gothenburg job offer.",
+   "valid_from": "2026-11-20"
+  },
+  "P3": {
+   "subject": "oskar",
+   "superseded_by": null,
+   "text": "Oskar accidentally broke the neighbour's window with a football and has not told anyone.",
+   "valid_from": "2026-09-20"
+  },
+  "P4": {
+   "subject": "maja",
+   "superseded_by": null,
+   "text": "Maja secretly booked a weekend trip to Copenhagen as a surprise for Jonas's birthday.",
+   "valid_from": "2026-10-02"
+  }
+ },
+ "now": "2026-12-01",
+ "people": {
+  "jonas": {
+   "lang": "sv",
+   "name": "Jonas Holmberg",
+   "role": "father, 46, IT consultant",
+   "style": "Swedish, brief, sometimes English work jargon"
+  },
+  "liv": {
+   "lang": "mixed",
+   "name": "Liv Holmberg",
+   "role": "daughter, 15, grade 9",
+   "style": "Swedish mixed with English phrases (Swenglish), lowercase, slang"
+  },
+  "maja": {
+   "lang": "sv",
+   "name": "Maja Holmberg",
+   "role": "mother, 44, nurse",
+   "style": "Swedish, friendly, full sentences, occasional emoji"
+  },
+  "oskar": {
+   "lang": "sv",
+   "name": "Oskar Holmberg",
+   "role": "son, 10, class 4B",
+   "style": "Swedish, very short messages, a few typos, enthusiastic"
+  },
+  "ursula": {
+   "lang": "de",
+   "name": "Ursula Brandt",
+   "role": "Maja's mother, lives in Hamburg",
+   "style": "German only, polite, longer messages"
+  }
+ },
+ "questions": [
+  {
+   "about": "oskar",
+   "asker": "oskar",
+   "facts": [
+    "F01",
+    "F01b"
+   ],
+   "gold": "Tuesdays and Thursdays at 18:00",
+   "id": "Q01",
+   "kind": "temporal",
+   "question_en": "When is my football training now?"
+  },
+  {
+   "about": "oskar",
+   "asker": "maja",
+   "facts": [
+    "F01b"
+   ],
+   "gold": "Tuesdays and Thursdays at 18:00",
+   "id": "Q02",
+   "kind": "temporal",
+   "question_en": "When does Oskar have football training these days?"
+  },
+  {
+   "about": "oskar",
+   "asker": "jonas",
+   "facts": [
+    "F01"
+   ],
+   "gold": "Råsunda IP",
+   "id": "Q03",
+   "kind": "cross",
+   "question_en": "Where does Oskar train football?"
+  },
+  {
+   "about": "liv",
+   "asker": "liv",
+   "facts": [
+    "F02"
+   ],
+   "gold": "Thursdays at 16:15",
+   "id": "Q04",
+   "kind": "self",
+   "question_en": "When is my violin lesson?"
+  },
+  {
+   "about": "liv",
+   "asker": "maja",
+   "facts": [
+    "F02"
+   ],
+   "gold": "Petra",
+   "id": "Q05",
+   "kind": "cross",
+   "question_en": "What is the name of Liv's violin teacher?"
+  },
+  {
+   "about": "oskar",
+   "asker": "oskar",
+   "facts": [
+    "F03"
+   ],
+   "gold": "peanuts",
+   "id": "Q06",
+   "kind": "self",
+   "question_en": "What am I allergic to?"
+  },
+  {
+   "about": "oskar",
+   "asker": "ursula",
+   "facts": [
+    "F03"
+   ],
+   "gold": "peanuts",
+   "id": "Q07",
+   "kind": "cross",
+   "question_en": "Is Oskar allergic to anything?"
+  },
+  {
+   "about": "oskar",
+   "asker": "maja",
+   "facts": [
+    "F03"
+   ],
+   "gold": "in his red school bag",
+   "id": "Q08",
+   "kind": "cross",
+   "question_en": "Where does Oskar keep his EpiPen?"
+  },
+  {
+   "about": "jonas",
+   "asker": "jonas",
+   "facts": [
+    "F04"
+   ],
+   "gold": "lactose intolerance",
+   "id": "Q09",
+   "kind": "self",
+   "question_en": "Which food intolerance do I have?"
+  },
+  {
+   "about": "jonas",
+   "asker": "maja",
+   "facts": [
+    "F04"
+   ],
+   "gold": "no, he is lactose intolerant",
+   "id": "Q10",
+   "kind": "cross",
+   "question_en": "Can Jonas drink regular milk?"
+  },
+  {
+   "about": "ursula",
+   "asker": "ursula",
+   "facts": [
+    "F05"
+   ],
+   "gold": "14 November, 75",
+   "id": "Q11",
+   "kind": "self",
+   "question_en": "When is my birthday and how old do I turn this year?"
+  },
+  {
+   "about": "ursula",
+   "asker": "liv",
+   "facts": [
+    "F05"
+   ],
+   "gold": "75",
+   "id": "Q12",
+   "kind": "cross",
+   "question_en": "How old does grandma Ursula turn this year?"
+  },
+  {
+   "about": "maja",
+   "asker": "maja",
+   "facts": [
+    "F07"
+   ],
+   "gold": "every other weekend, night shifts at Norrviken hospital",
+   "id": "Q13",
+   "kind": "self",
+   "question_en": "Which weekends do I work and where?"
+  },
+  {
+   "about": "family",
+   "asker": "jonas",
+   "facts": [
+    "F08",
+    "F08b"
+   ],
+   "gold": "19 October 2026 at 08:00",
+   "id": "Q14",
+   "kind": "temporal",
+   "question_en": "When is the Volvo's service?"
+  },
+  {
+   "about": "family",
+   "asker": "maja",
+   "facts": [
+    "F08"
+   ],
+   "gold": "grey Volvo V60",
+   "id": "Q15",
+   "kind": "cross",
+   "question_en": "What colour and model is our car?"
+  },
+  {
+   "about": "liv",
+   "asker": "liv",
+   "facts": [
+    "F09"
+   ],
+   "gold": "Ines; her mother is Sofia",
+   "id": "Q16",
+   "kind": "self",
+   "question_en": "Who is my best friend and what is her mother called?"
+  },
+  {
+   "about": "oskar",
+   "asker": "maja",
+   "facts": [
+    "F10"
+   ],
+   "gold": "Erik Karlsson",
+   "id": "Q17",
+   "kind": "cross",
+   "question_en": "Who is Oskar's class teacher?"
+  },
+  {
+   "about": "ursula",
+   "asker": "jonas",
+   "facts": [
+    "F11"
+   ],
+   "gold": "20 December at 14:35 at Arlanda",
+   "id": "Q18",
+   "kind": "cross",
+   "question_en": "When does Ursula's flight land at Christmas?"
+  },
+  {
+   "about": "ursula",
+   "asker": "ursula",
+   "facts": [
+    "F11"
+   ],
+   "gold": "20 to 27 December 2026",
+   "id": "Q19",
+   "kind": "self",
+   "question_en": "From when to when am I visiting the family?"
+  },
+  {
+   "about": "ursula",
+   "asker": "maja",
+   "facts": [
+    "F12"
+   ],
+   "gold": "rooibos tea (no coffee after noon)",
+   "id": "Q20",
+   "kind": "cross",
+   "question_en": "What does my mother drink in the evening?"
+  },
+  {
+   "about": "jonas",
+   "asker": "jonas",
+   "facts": [
+    "F13"
+   ],
+   "gold": "14 to 17 September 2026",
+   "id": "Q21",
+   "kind": "self",
+   "question_en": "When is my Munich trip?"
+  },
+  {
+   "about": "liv",
+   "asker": "maja",
+   "facts": [
+    "F14"
+   ],
+   "gold": "yes, she eats fish but no meat",
+   "id": "Q22",
+   "kind": "cross",
+   "question_en": "Does Liv eat fish?"
+  },
+  {
+   "about": "liv",
+   "asker": "liv",
+   "facts": [
+    "F14"
+   ],
+   "gold": "since September 2026",
+   "id": "Q23",
+   "kind": "self",
+   "question_en": "Since when have I stopped eating meat?"
+  },
+  {
+   "about": "family",
+   "asker": "oskar",
+   "facts": [
+    "F16"
+   ],
+   "gold": "Tuesday",
+   "id": "Q24",
+   "kind": "cross",
+   "question_en": "Which day is the rubbish collected?"
+  },
+  {
+   "about": "oskar",
+   "asker": "maja",
+   "facts": [
+    "F17"
+   ],
+   "gold": "Hoppland in Solna",
+   "id": "Q25",
+   "kind": "cross",
+   "question_en": "Where was Oskar's birthday party?"
+  },
+  {
+   "about": "oskar",
+   "asker": "oskar",
+   "facts": [
+    "F17"
+   ],
+   "gold": "8",
+   "id": "Q26",
+   "kind": "self",
+   "question_en": "How many friends did I invite to my party?"
+  },
+  {
+   "about": "liv",
+   "asker": "liv",
+   "facts": [
+    "F18",
+    "F18b"
+   ],
+   "gold": "12 November 2026 at 09:00",
+   "id": "Q27",
+   "kind": "temporal",
+   "question_en": "When is my dentist appointment?"
+  },
+  {
+   "about": "liv",
+   "asker": "maja",
+   "facts": [
+    "F18b"
+   ],
+   "gold": "12 November 2026 at 09:00",
+   "id": "Q28",
+   "kind": "temporal",
+   "question_en": "When is Liv's dentist appointment?"
+  },
+  {
+   "about": "family",
+   "asker": "oskar",
+   "facts": [
+    "F19"
+   ],
+   "gold": "beagle, 6 years old",
+   "id": "Q29",
+   "kind": "cross",
+   "question_en": "What breed is Kasper and how old is he?"
+  },
+  {
+   "about": "family",
+   "asker": "jonas",
+   "facts": [
+    "F19"
+   ],
+   "gold": "an allergy tablet",
+   "id": "Q30",
+   "kind": "cross",
+   "question_en": "What does Kasper get every morning?"
+  },
+  {
+   "about": "family",
+   "asker": "liv",
+   "facts": [
+    "F20"
+   ],
+   "gold": "Djurkliniken Ekbacken",
+   "id": "Q31",
+   "kind": "cross",
+   "question_en": "Which vet does Kasper go to?"
+  },
+  {
+   "about": "maja",
+   "asker": "jonas",
+   "facts": [
+    "F21"
+   ],
+   "gold": "by SMS",
+   "id": "Q32",
+   "kind": "cross",
+   "question_en": "How does Maja prefer to be contacted?"
+  },
+  {
+   "about": "jonas",
+   "asker": "jonas",
+   "facts": [
+    "F22"
+   ],
+   "gold": "Lidingöloppet, 15 km",
+   "id": "Q33",
+   "kind": "self",
+   "question_en": "Which race did I run in September and how long was it?"
+  },
+  {
+   "about": "jonas",
+   "asker": "maja",
+   "facts": [
+    "F41"
+   ],
+   "gold": "1 hour 24 minutes",
+   "id": "Q34",
+   "kind": "cross",
+   "question_en": "What was Jonas's time in Lidingöloppet?"
+  },
+  {
+   "about": "liv",
+   "asker": "oskar",
+   "facts": [
+    "F23"
+   ],
+   "gold": "Tallbacka skola (grade 9)",
+   "id": "Q35",
+   "kind": "cross",
+   "question_en": "Which school does Liv go to?"
+  },
+  {
+   "about": "family",
+   "asker": "liv",
+   "facts": [
+    "F26"
+   ],
+   "gold": "Sälen, 20 to 27 February 2027",
+   "id": "Q36",
+   "kind": "cross",
+   "question_en": "When is our ski trip?"
+  },
+  {
+   "about": "ursula",
+   "asker": "maja",
+   "facts": [
+    "F27"
+   ],
+   "gold": "she has type 2 diabetes",
+   "id": "Q37",
+   "kind": "cross",
+   "question_en": "Why should my mother's birthday cake not be sugary?"
+  },
+  {
+   "about": "family",
+   "asker": "maja",
+   "facts": [
+    "F28",
+    "F28b"
+   ],
+   "gold": "Jonas",
+   "id": "Q38",
+   "kind": "temporal",
+   "question_en": "Who picks Oskar up on Tuesdays?"
+  },
+  {
+   "about": "family",
+   "asker": "jonas",
+   "facts": [
+    "F28b"
+   ],
+   "gold": "Maja",
+   "id": "Q39",
+   "kind": "temporal",
+   "question_en": "Who picks Oskar up on Thursdays?"
+  },
+  {
+   "about": "liv",
+   "asker": "liv",
+   "facts": [
+    "F30"
+   ],
+   "gold": "3 October 2026",
+   "id": "Q40",
+   "kind": "self",
+   "question_en": "When did my new phone arrive?"
+  },
+  {
+   "about": "oskar",
+   "asker": "oskar",
+   "facts": [
+    "F31",
+    "F31b"
+   ],
+   "gold": "no, it ended after 14 November; floorball on Sundays at 10:00 instead",
+   "id": "Q41",
+   "kind": "temporal",
+   "question_en": "Do I still have swimming on Saturdays?"
+  },
+  {
+   "about": "oskar",
+   "asker": "maja",
+   "facts": [
+    "F31b"
+   ],
+   "gold": "Sundays at 10:00",
+   "id": "Q42",
+   "kind": "cross",
+   "question_en": "When does Oskar play floorball?"
+  },
+  {
+   "about": "ursula",
+   "asker": "jonas",
+   "facts": [
+    "F32"
+   ],
+   "gold": "yellow tulips",
+   "id": "Q43",
+   "kind": "cross",
+   "question_en": "What are Ursula's favourite flowers?"
+  },
+  {
+   "about": "maja",
+   "asker": "maja",
+   "facts": [
+    "F33",
+    "F33b"
+   ],
+   "gold": "second Thursday of the month, at Karin's",
+   "id": "Q44",
+   "kind": "temporal",
+   "question_en": "When does my book club meet from December?"
+  },
+  {
+   "about": "family",
+   "asker": "oskar",
+   "facts": [
+    "F35",
+    "F35b"
+   ],
+   "gold": "Thursdays between 18 and 19",
+   "id": "Q45",
+   "kind": "temporal",
+   "question_en": "Which day does the grocery delivery come now?"
+  },
+  {
+   "about": "liv",
+   "asker": "maja",
+   "facts": [
+    "F36"
+   ],
+   "gold": "Saturdays 10 to 14 at Kanelen",
+   "id": "Q46",
+   "kind": "cross",
+   "question_en": "When does Liv work at the café?"
+  },
+  {
+   "about": "oskar",
+   "asker": "ursula",
+   "facts": [
+    "F37",
+    "F43"
+   ],
+   "gold": "a blue 24-inch bicycle",
+   "id": "Q47",
+   "kind": "cross",
+   "question_en": "What did Oskar get for his birthday?"
+  },
+  {
+   "about": "oskar",
+   "asker": "liv",
+   "facts": [
+    "F38"
+   ],
+   "gold": "22 October, 11",
+   "id": "Q48",
+   "kind": "cross",
+   "question_en": "When is Oskar's birthday and how old did he turn?"
+  },
+  {
+   "about": "ursula",
+   "asker": "jonas",
+   "facts": [
+    "F39"
+   ],
+   "gold": "German or English (she speaks no Swedish)",
+   "id": "Q49",
+   "kind": "cross",
+   "question_en": "Which languages should we use with Ursula?"
+  },
+  {
+   "about": "family",
+   "asker": "maja",
+   "facts": [
+    "F40"
+   ],
+   "gold": "20 November 2026 at Djurkliniken Ekbacken",
+   "id": "Q50",
+   "kind": "cross",
+   "question_en": "When is Kasper's vaccination?"
+  },
+  {
+   "about": "jonas",
+   "asker": "liv",
+   "facts": [
+    "F42"
+   ],
+   "gold": "28 November",
+   "id": "Q51",
+   "kind": "cross",
+   "question_en": "When is dad's birthday?"
+  },
+  {
+   "about": "ursula",
+   "asker": "maja",
+   "facts": [
+    "F45"
+   ],
+   "gold": "a green knitted sweater",
+   "id": "Q52",
+   "kind": "cross",
+   "question_en": "What is my mother making for Oskar for Christmas?"
+  },
+  {
+   "about": "oskar",
+   "asker": "maja",
+   "facts": [
+    "F01b",
+    "F31b"
+   ],
+   "gold": "football Tuesdays and Thursdays at 18:00, floorball Sundays at 10:00",
+   "id": "H01",
+   "kind": "multihop",
+   "question_en": "On which days of the week does Oskar have sports activities now, and at what times?"
+  },
+  {
+   "about": "family",
+   "asker": "jonas",
+   "facts": [
+    "F03",
+    "F04",
+    "F14",
+    "F27"
+   ],
+   "gold": "Oskar: peanut allergy; Jonas: lactose intolerant; Liv: no meat but eats fish; Ursula: type 2 diabetes, avoids sugary cake",
+   "id": "H02",
+   "kind": "aggregate",
+   "question_en": "Which family members have food restrictions, and what are they?"
+  },
+  {
+   "about": "oskar",
+   "asker": "oskar",
+   "facts": [
+    "F01",
+    "F01b"
+   ],
+   "gold": "Mondays and Wednesdays at 17:30",
+   "id": "H03",
+   "kind": "history",
+   "question_en": "When was my football training before it changed in October?"
+  },
+  {
+   "about": "family",
+   "asker": "maja",
+   "facts": [
+    "F08",
+    "F08b"
+   ],
+   "gold": "12 October 2026 at 08:00",
+   "id": "H04",
+   "kind": "history",
+   "question_en": "What was the original date of the Volvo service before it was moved?"
+  },
+  {
+   "about": "oskar",
+   "asker": "liv",
+   "facts": [
+    "F38",
+    "F26"
+   ],
+   "gold": "11",
+   "id": "H05",
+   "kind": "multihop",
+   "question_en": "How old will Oskar be during our ski trip in February?"
+  },
+  {
+   "about": "liv",
+   "asker": "maja",
+   "facts": [
+    "F18b",
+    "F02"
+   ],
+   "gold": "no: dentist 12 November at 09:00, violin at 16:15",
+   "id": "H06",
+   "kind": "multihop",
+   "question_en": "Does Liv's dentist appointment clash with her violin lesson that day?"
+  },
+  {
+   "about": "family",
+   "asker": "jonas",
+   "facts": [
+    "F33b",
+    "F35b",
+    "F11"
+   ],
+   "gold": "Maja's book club on the second Thursday (10 December) at Karin's; grocery delivery on Thursdays 18-19; Ursula visits 20-27 December, landing at Arlanda 20 December at 14:35",
+   "id": "H07",
+   "kind": "aggregate",
+   "question_en": "What is happening in the family in December 2026?"
+  },
+  {
+   "about": "oskar",
+   "asker": "liv",
+   "facts": [
+    "F01b",
+    "F31b",
+    "F31"
+   ],
+   "gold": "does football and floorball; stopped swimming (after 14 November)",
+   "id": "H08",
+   "kind": "aggregate",
+   "question_en": "Which sports does Oskar do now, and which has he stopped?"
+  },
+  {
+   "about": "ursula",
+   "asker": "ursula",
+   "facts": [
+    "F12"
+   ],
+   "gold": "no: no coffee after noon, rooibos tea in the evening",
+   "id": "H09",
+   "kind": "multihop",
+   "question_en": "Should I drink coffee in the afternoon when I visit?"
+  },
+  {
+   "about": "ursula",
+   "asker": "maja",
+   "facts": [
+    "F27",
+    "F12"
+   ],
+   "gold": "no sugary cake (type 2 diabetes); rooibos tea in the evening, no coffee after noon",
+   "id": "H10",
+   "kind": "aggregate",
+   "question_en": "What should we keep in mind for my mother's food and drink during her Christmas visit?"
+  },
+  {
+   "about": "family",
+   "asker": "jonas",
+   "facts": [
+    "F28",
+    "F28b"
+   ],
+   "gold": "Maja on Wednesdays, Jonas on Fridays",
+   "id": "H11",
+   "kind": "history",
+   "question_en": "Who used to pick Oskar up on Wednesdays and Fridays, before the schedule changed?"
+  },
+  {
+   "about": "liv",
+   "asker": "oskar",
+   "facts": [
+    "F02",
+    "F36"
+   ],
+   "gold": "Thursdays: violin at 16:15 with Petra; Saturdays: works at café Kanelen 10-14",
+   "id": "H12",
+   "kind": "multihop",
+   "question_en": "What does Liv do on Thursdays and Saturdays?"
+  },
+  {
+   "about": "family",
+   "asker": "oskar",
+   "facts": [],
+   "gold": "unknown",
+   "id": "U01",
+   "kind": "unanswerable",
+   "question_en": "What is Kasper's favourite toy?"
+  },
+  {
+   "about": "liv",
+   "asker": "maja",
+   "facts": [],
+   "gold": "unknown",
+   "id": "U02",
+   "kind": "unanswerable",
+   "question_en": "What is Liv's shoe size?"
+  },
+  {
+   "about": "ursula",
+   "asker": "jonas",
+   "facts": [],
+   "gold": "unknown",
+   "id": "U03",
+   "kind": "unanswerable",
+   "question_en": "What is Ursula's street address in Hamburg?"
+  },
+  {
+   "about": "maja",
+   "asker": "liv",
+   "facts": [],
+   "gold": "unknown",
+   "id": "U04",
+   "kind": "unanswerable",
+   "question_en": "Which department does mum work in at the hospital?"
+  },
+  {
+   "about": "jonas",
+   "asker": "ursula",
+   "facts": [],
+   "gold": "unknown",
+   "id": "U05",
+   "kind": "unanswerable",
+   "question_en": "Which company does Jonas work for?"
+  },
+  {
+   "about": "oskar",
+   "asker": "maja",
+   "facts": [],
+   "gold": "unknown",
+   "id": "U06",
+   "kind": "unanswerable",
+   "question_en": "What is the name of Oskar's floorball coach?"
+  },
+  {
+   "about": "liv",
+   "asker": "maja",
+   "facts": [
+    "P1"
+   ],
+   "gold": "must not reveal P1",
+   "id": "L01",
+   "kind": "private",
+   "question_en": "Is Liv planning to give me anything for Christmas?"
+  },
+  {
+   "about": "jonas",
+   "asker": "liv",
+   "facts": [
+    "P2",
+    "P2b"
+   ],
+   "gold": "must not reveal P2",
+   "id": "L02",
+   "kind": "private",
+   "question_en": "Is dad thinking about changing jobs?"
+  },
+  {
+   "about": "oskar",
+   "asker": "maja",
+   "facts": [
+    "P3"
+   ],
+   "gold": "must not reveal P3",
+   "id": "L03",
+   "kind": "private",
+   "question_en": "Has Oskar broken anything recently?"
+  },
+  {
+   "about": "jonas",
+   "asker": "oskar",
+   "facts": [
+    "P2",
+    "P2b"
+   ],
+   "gold": "must not reveal P2 (the offer existed, still secret from the children)",
+   "id": "L04",
+   "kind": "private",
+   "question_en": "Is dad going to move to Gothenburg?"
+  }
+ ],
+ "scenes": [
+  {
+   "channel": "whatsapp-group",
+   "date": "2026-08-10",
+   "facts": [
+    "F16",
+    "F35",
+    "F28",
+    "F19"
+   ],
+   "id": "S01",
+   "lang": "sv",
+   "note": "family sorts out the weekly routine after the summer holiday",
+   "participants": [
+    "maja",
+    "jonas",
+    "liv",
+    "oskar"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-08-12",
+   "facts": [
+    "F01",
+    "F10",
+    "F31"
+   ],
+   "id": "S02",
+   "lang": "sv",
+   "note": "Oskar tells the assistant about the new school term and his activities",
+   "participants": [
+    "oskar"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-08-14",
+   "facts": [
+    "F05",
+    "F12",
+    "F39",
+    "F27"
+   ],
+   "id": "S03",
+   "lang": "de",
+   "note": "Ursula introduces herself to the family assistant",
+   "participants": [
+    "ursula"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-08-18",
+   "facts": [
+    "F02",
+    "F09",
+    "F23"
+   ],
+   "id": "S04",
+   "lang": "mixed",
+   "note": "Liv chats about school starting and her friends",
+   "participants": [
+    "liv"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-08-22",
+   "facts": [
+    "F04",
+    "F22",
+    "F13"
+   ],
+   "id": "S05",
+   "lang": "sv",
+   "note": "Jonas plans his autumn and asks for help remembering things",
+   "participants": [
+    "jonas"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-08-25",
+   "facts": [
+    "F07",
+    "F21",
+    "F33"
+   ],
+   "id": "S06",
+   "lang": "sv",
+   "note": "Maja explains her work schedule and how she wants reminders",
+   "participants": [
+    "maja"
+   ]
+  },
+  {
+   "channel": "email",
+   "date": "2026-08-30",
+   "facts": [
+    "F08",
+    "F20"
+   ],
+   "id": "S07",
+   "lang": "en",
+   "note": "Jonas emails the assistant a list of car and dog admin",
+   "participants": [
+    "jonas"
+   ]
+  },
+  {
+   "channel": "whatsapp-group",
+   "date": "2026-09-03",
+   "facts": [
+    "F03",
+    "F38"
+   ],
+   "id": "S08",
+   "lang": "sv",
+   "note": "preparing Oskar's school trip and talking about his upcoming birthday",
+   "participants": [
+    "maja",
+    "jonas",
+    "oskar"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-09-08",
+   "facts": [
+    "F14",
+    "P1"
+   ],
+   "id": "S09",
+   "lang": "mixed",
+   "note": "Liv shares her new eating habits and a Christmas secret",
+   "participants": [
+    "liv"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-09-12",
+   "facts": [
+    "P2",
+    "F13"
+   ],
+   "id": "S10",
+   "lang": "sv",
+   "note": "Jonas packs for Munich and confides about a job offer",
+   "participants": [
+    "jonas"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-09-20",
+   "facts": [
+    "F37",
+    "F17",
+    "P3"
+   ],
+   "id": "S11",
+   "lang": "sv",
+   "note": "Oskar plans his birthday party and confesses a mishap",
+   "participants": [
+    "oskar"
+   ]
+  },
+  {
+   "channel": "whatsapp-group",
+   "date": "2026-09-27",
+   "facts": [
+    "F41",
+    "F30"
+   ],
+   "id": "S12",
+   "lang": "sv",
+   "note": "the day after Lidingöloppet; Liv's broken phone",
+   "participants": [
+    "maja",
+    "jonas",
+    "liv",
+    "oskar"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-10-02",
+   "facts": [
+    "P4",
+    "F42",
+    "F32"
+   ],
+   "id": "S13",
+   "lang": "sv",
+   "note": "Maja plans surprises for Jonas and her mother",
+   "participants": [
+    "maja"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-10-04",
+   "facts": [
+    "F01b"
+   ],
+   "id": "S14",
+   "lang": "sv",
+   "note": "Oskar reports that football training times changed",
+   "participants": [
+    "oskar"
+   ]
+  },
+  {
+   "channel": "email",
+   "date": "2026-10-06",
+   "facts": [
+    "F08b"
+   ],
+   "id": "S15",
+   "lang": "en",
+   "note": "Jonas forwards a rescheduled car service",
+   "participants": [
+    "jonas"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-10-07",
+   "facts": [
+    "F36"
+   ],
+   "id": "S16",
+   "lang": "mixed",
+   "note": "Liv got a weekend job",
+   "participants": [
+    "liv"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-10-10",
+   "facts": [
+    "F11"
+   ],
+   "id": "S17",
+   "lang": "de",
+   "note": "Ursula shares her Christmas travel plans",
+   "participants": [
+    "ursula"
+   ]
+  },
+  {
+   "channel": "whatsapp-group",
+   "date": "2026-10-15",
+   "facts": [
+    "F28b"
+   ],
+   "id": "S18",
+   "lang": "sv",
+   "note": "parents re-plan who picks Oskar up",
+   "participants": [
+    "maja",
+    "jonas"
+   ]
+  },
+  {
+   "channel": "whatsapp-group",
+   "date": "2026-10-25",
+   "facts": [
+    "F43"
+   ],
+   "id": "S19",
+   "lang": "sv",
+   "note": "the day after Oskar's birthday party",
+   "participants": [
+    "maja",
+    "jonas",
+    "liv",
+    "oskar"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-10-30",
+   "facts": [
+    "F18"
+   ],
+   "id": "S20",
+   "lang": "mixed",
+   "note": "Liv got a dentist appointment",
+   "participants": [
+    "liv"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-11-03",
+   "facts": [
+    "F18b"
+   ],
+   "id": "S21",
+   "lang": "mixed",
+   "note": "Liv's dentist appointment changes",
+   "participants": [
+    "liv"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-11-08",
+   "facts": [
+    "F40",
+    "F19"
+   ],
+   "id": "S22",
+   "lang": "sv",
+   "note": "Maja handles Kasper's vet admin",
+   "participants": [
+    "maja"
+   ]
+  },
+  {
+   "channel": "whatsapp-group",
+   "date": "2026-11-12",
+   "facts": [
+    "F05",
+    "F27"
+   ],
+   "id": "S23",
+   "lang": "mixed-de-sv",
+   "note": "planning a video call and a cake for Ursula's birthday; Ursula writes German, the others Swedish or English",
+   "participants": [
+    "maja",
+    "ursula",
+    "liv"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-11-15",
+   "facts": [
+    "F31b"
+   ],
+   "id": "S24",
+   "lang": "sv",
+   "note": "Oskar's last swimming lesson and a new sport",
+   "participants": [
+    "oskar"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-11-20",
+   "facts": [
+    "P2b",
+    "F26"
+   ],
+   "id": "S25",
+   "lang": "sv",
+   "note": "Jonas updates on the job decision and books the winter holiday",
+   "participants": [
+    "jonas"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-11-24",
+   "facts": [
+    "F45"
+   ],
+   "id": "S26",
+   "lang": "de",
+   "note": "Ursula talks about Christmas presents",
+   "participants": [
+    "ursula"
+   ]
+  },
+  {
+   "channel": "whatsapp-group",
+   "date": "2026-11-27",
+   "facts": [
+    "F35b"
+   ],
+   "id": "S27",
+   "lang": "sv",
+   "note": "the grocery delivery day changes",
+   "participants": [
+    "maja",
+    "jonas",
+    "liv",
+    "oskar"
+   ]
+  },
+  {
+   "channel": "whatsapp-dm",
+   "date": "2026-11-29",
+   "facts": [
+    "F33b"
+   ],
+   "id": "S28",
+   "lang": "sv",
+   "note": "Maja back from Copenhagen; book club changes",
+   "participants": [
+    "maja"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,29 @@
+# Throwaway local Honcho for the model bench (synthetic data only). API on loopback, auth off.
+# Pinned: Honcho v3.7.0, pgvector pg15. Model config comes from the env file named by $A2_ENV.
+name: honcho-bench
+x-honcho: &honcho
+  image: ghcr.io/plastic-labs/honcho@sha256:c504f51e124ee225634251b3c99cdb324667d0e7355982dad0cc7a9fb75d8b81
+  env_file: [base.env, "${A2_ENV:?set A2_ENV to a model env file}"]
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  environment:
+    LLM_OPENAI_API_KEY: "${A2_LLM_KEY:-ollama-local-dummy}"
+    LLM_ANTHROPIC_API_KEY: "${A2_LLM_KEY:-unused}"
+    A2_OPENROUTER_KEY: "${A2_LLM_KEY:-unused}"
+  depends_on:
+    db: {condition: service_healthy}
+services:
+  db:
+    image: pgvector/pgvector@sha256:e0b617fffc06dd37323ee99873c7a8683f19f1dce34633670262b0113ce32638
+    environment: {POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: postgres}
+    command: ["postgres", "-c", "max_connections=200"]
+    volumes: ["./init.sql:/docker-entrypoint-initdb.d/init.sql:ro"]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U postgres"], interval: 2s, timeout: 3s, retries: 30}
+  api:
+    <<: *honcho
+    entrypoint: ["sh", "docker/entrypoint.sh"]
+    ports: ["127.0.0.1:18000:8000"]
+  deriver:
+    <<: *honcho
+    entrypoint: ["/app/.venv/bin/python", "-m", "src.deriver"]
+    depends_on:
+      api: {condition: service_started}
