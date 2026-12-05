@@ -902,17 +902,74 @@ def recover_pending(cfg: AgentsConfig) -> None:
     - up and destroy: left alone, they resume.
     """
     _sweep_partials(cfg)
-    for j in honcho_journals(cfg):
+    journals = honcho_journals(cfg)
+    if journals:
+        _remove_oneoffs(cfg)
+    for j in journals:
         if j.op == BACKUP_OP:
             gen = str(j.meta.get("gen") or "")
             if gen and _GEN_RE.fullmatch(gen):
                 _remove_tree(backups_dir(cfg) / f".{gen}.partial")
                 _sh(cfg, f"rm -rf {shlex.quote(_vm_tmp(gen))}")
+            _drop_scratch_databases(cfg)
             j.complete()
         elif j.op == RESTORE_OP:
             _recover_restore(cfg, j)
         elif j.op == UPGRADE_OP:
             _recover_upgrade(cfg, j)
+
+
+def _remove_oneoffs(cfg: AgentsConfig) -> None:
+    """Remove the project's leftover one-off Honcho containers (``compose
+    run``: migrations, ``configure_embeddings``). The VM side of a command
+    keeps running when the CLI is killed; seen on a live VM, 2026-12-05: a
+    migration finished after its upgrade had been killed. Removing it kills
+    a still-running migration, and Postgres rolls its transaction back."""
+    res = _need(
+        _vm(
+            cfg,
+            "docker",
+            "ps",
+            "-aq",
+            "--filter",
+            "label=com.docker.compose.oneoff=True",
+            "--filter",
+            f"label=com.docker.compose.project.working_dir={cfg.paths.vm_agents_root}",
+        ),
+        "listing one-off containers",
+    )
+    ids = (res.stdout or "").split()
+    for cid in ids:
+        svc = (
+            _vm(
+                cfg,
+                "docker",
+                "inspect",
+                "--format",
+                '{{index .Config.Labels "com.docker.compose.service"}}',
+                cid,
+            ).stdout
+            or ""
+        ).strip()
+        if svc in compose.HONCHO_SERVICES:
+            ui.warn(f"honcho: removing a leftover {svc} job container from an interrupted command")
+            _need(_vm(cfg, "docker", "rm", "-f", cid), "removing a leftover job container")
+
+
+def _drop_scratch_databases(cfg: AgentsConfig) -> None:
+    """A backup killed during its scratch restore leaves ``agx_verify_*``
+    databases in the cluster; drop them (only when the database runs)."""
+    if not _db_running(cfg):
+        return
+    out = db_sql(cfg, "select datname from pg_database where datname like 'agx\\_verify\\_%';")
+    base = " ".join(shlex.quote(a) for a in compose_runner._base_argv(cfg))
+    for name in out.split():
+        if re.fullmatch(r"agx_verify_[0-9a-f]{8}", name):
+            _sh(
+                cfg,
+                f"{base} exec -T -u postgres honcho-db dropdb -U {compose.HONCHO_DB_USER} "
+                f"--if-exists {name} < /dev/null",
+            )
 
 
 def _remove_tree(d: Path) -> None:
@@ -1695,8 +1752,8 @@ def restore(
     result = {"restored": man["gen"], "cluster": new_cluster, "previous_cluster": old, **payload}
     ui.emit(
         result,
-        human=f"honcho: restored {man['gen']} into honcho/postgres/{new_cluster}; "
-        f"the previous directory {old} is kept",
+        human=f"honcho: restored {man['gen']} into honcho/postgres/{new_cluster}"
+        + (f"; the previous directory {old} is kept" if old else ""),
     )
     return result
 

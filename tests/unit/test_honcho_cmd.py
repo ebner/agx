@@ -1458,3 +1458,27 @@ def test_backup_refuses_a_running_db_that_is_not_the_recorded_one(
     with pytest.raises(UserError, match="not the database this deployment recorded"):
         honcho_cmd.backup(config_path=config_path, emit=False)
     assert honcho_cmd.list_generations(cfg) == []
+
+
+def test_recovery_removes_an_orphaned_migration_container(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seen on the live VM: the `compose run` migration of a killed upgrade
+    kept running inside the VM. Recovery removes such one-off containers."""
+    _key(config_path)
+    _up(config_path)
+    _journal(cfg, honcho_cmd.UPGRADE_OP, ["quiesced", "backed_up", "migrating", "committed"])
+    real = fake.vm
+
+    def vm(c: AgentsConfig, *a: str) -> MpResult:
+        if a[:3] == ("docker", "ps", "-aq"):
+            assert "label=com.docker.compose.oneoff=True" in a
+            return _r("run1\nother1\n")
+        if a[:2] == ("docker", "inspect") and a[-1] in ("run1", "other1"):
+            return _r("honcho-api\n" if a[-1] == "run1" else "hermes-coder\n")
+        return real(c, *a)
+
+    monkeypatch.setattr(honcho_cmd, "_vm", vm)
+    honcho_cmd.backup(config_path=config_path, emit=False)
+    assert "docker rm -f run1" in fake.calls
+    assert "docker rm -f other1" not in fake.calls
