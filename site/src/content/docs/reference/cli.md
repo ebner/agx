@@ -41,6 +41,7 @@ Commands:
   export-cron    Host-cron integration for periodic exports.
   firecrawl      Self-hosted Firecrawl backend (shared across all Hermes agents).
   fix-perms      Re-create the container and align ``/opt/data`` ownership.
+  honcho         Self-hosted Honcho memory server (one per VM, shared by agents).
   import         Restore an agent from an archive.
   inference      Local inference engines (Ollama, llama.cpp) running inside the VM.
   list           List configured agents.
@@ -551,6 +552,127 @@ Usage: agx fix-perms [OPTIONS] NAME
 
 Options:
   -y, --yes   Skip confirmation.
+  -h, --help  Show this message and exit.
+```
+
+## agx honcho
+
+```text
+Usage: agx honcho [OPTIONS] COMMAND [ARGS]...
+
+  Self-hosted Honcho memory server (one per VM, shared by agents).
+
+  Three services: honcho-db (Postgres + pgvector, data in <data-dir>/honcho/postgres/), honcho-api
+  and honcho-deriver. Nothing is published outside the VM. v1 runs on libvirt with the data dir on
+  the host only. Store the LLM key with `set-key`, then `up`.
+
+Options:
+  -h, --help  Show this message and exit.
+
+Commands:
+  backup   Take a verified backup generation now (backups/honcho/).
+  destroy  Remove the stack and its database (a final backup is taken first).
+  down     Stop the stack (data and backups stay).
+  logs     Recent logs of one service (default: all three).
+  restore  Restore a backup generation (or `latest`) into a new database directory.
+  set-key  Store the LLM API key (read from stdin, or a hidden prompt).
+  status   Containers, pins, schema, backups and pending work.
+  up       Install or start the stack; --upgrade migrates to a new release.
+```
+
+## agx honcho backup
+
+```text
+Usage: agx honcho backup [OPTIONS]
+
+  Take a verified backup generation now (backups/honcho/).
+
+Options:
+  -h, --help  Show this message and exit.
+```
+
+## agx honcho destroy
+
+```text
+Usage: agx honcho destroy [OPTIONS]
+
+  Remove the stack and its database (a final backup is taken first).
+
+Options:
+  -y, --yes    Skip confirmation.
+  --no-backup  Skip the final verified backup.
+  --purge      Also delete the stored secrets (backups stay).
+  -h, --help   Show this message and exit.
+```
+
+## agx honcho down
+
+```text
+Usage: agx honcho down [OPTIONS]
+
+  Stop the stack (data and backups stay).
+
+Options:
+  -h, --help  Show this message and exit.
+```
+
+## agx honcho logs
+
+```text
+Usage: agx honcho logs [OPTIONS] [SERVICE]
+
+  Recent logs of one service (default: all three).
+
+Options:
+  --tail INTEGER  Lines per service.  [default: 200]
+  -h, --help      Show this message and exit.
+```
+
+## agx honcho restore
+
+```text
+Usage: agx honcho restore [OPTIONS] GENERATION
+
+  Restore a backup generation (or `latest`) into a new database directory.
+
+Options:
+  -y, --yes   Skip confirmation.
+  -h, --help  Show this message and exit.
+```
+
+## agx honcho set-key
+
+```text
+Usage: agx honcho set-key [OPTIONS]
+
+  Store the LLM API key (read from stdin, or a hidden prompt).
+
+Options:
+  --embedding  Store the separate embedding key instead.
+  -h, --help   Show this message and exit.
+```
+
+## agx honcho status
+
+```text
+Usage: agx honcho status [OPTIONS]
+
+  Containers, pins, schema, backups and pending work.
+
+Options:
+  -h, --help  Show this message and exit.
+```
+
+## agx honcho up
+
+```text
+Usage: agx honcho up [OPTIONS]
+
+  Install or start the stack; --upgrade migrates to a new release.
+
+Options:
+  --upgrade   Upgrade to [honcho].image_tag (or --tag).
+  --tag TEXT  Release tag to upgrade to (with --upgrade), e.g. v3.9.0.
   -h, --help  Show this message and exit.
 ```
 

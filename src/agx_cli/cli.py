@@ -25,6 +25,7 @@ from agx_cli import (
     export_cmd,
     firecrawl_cmd,
     fixperms_cmd,
+    honcho_cmd,
     inference_cmd,
     migrate_cmd,
     models_cmd,
@@ -1425,6 +1426,93 @@ def firecrawl_status() -> None:
 def firecrawl_logs(service: str | None, follow: bool, since: str | None) -> None:
     """Tail logs from a firecrawl service (default: api)."""
     _run(firecrawl_cmd.logs, service=service, follow=follow, since=since)
+
+
+# ---------- honcho memory server ----------
+
+
+@main.group("honcho")
+def honcho_group() -> None:
+    """Self-hosted Honcho memory server (one per VM, shared by agents).
+
+    Three services: honcho-db (Postgres + pgvector, data in
+    <data-dir>/honcho/postgres/), honcho-api and honcho-deriver. Nothing is
+    published outside the VM. v1 runs on libvirt with the data dir on the
+    host only. Store the LLM key with `set-key`, then `up`.
+    """
+
+
+@honcho_group.command("set-key")
+@click.option("--embedding", is_flag=True, help="Store the separate embedding key instead.")
+def honcho_set_key(embedding: bool) -> None:
+    """Store the LLM API key (read from stdin, or a hidden prompt)."""
+    value = click.prompt("API key", hide_input=True) if sys.stdin.isatty() else sys.stdin.read()
+    _run(honcho_cmd.set_key, embedding=embedding, value=value)
+
+
+@honcho_group.command("up")
+@click.option("--upgrade", is_flag=True, help="Upgrade to [honcho].image_tag (or --tag).")
+@click.option(
+    "--tag", default=None, help="Release tag to upgrade to (with --upgrade), e.g. v3.9.0."
+)
+def honcho_up(upgrade: bool, tag: str | None) -> None:
+    """Install or start the stack; --upgrade migrates to a new release."""
+    if tag and not upgrade:
+        raise click.UsageError("--tag needs --upgrade")
+    if upgrade:
+        _run(honcho_cmd.upgrade, tag=tag)
+    else:
+        _run(honcho_cmd.up)
+
+
+@honcho_group.command("down")
+def honcho_down() -> None:
+    """Stop the stack (data and backups stay)."""
+    _run(honcho_cmd.down)
+
+
+@honcho_group.command("status")
+def honcho_status() -> None:
+    """Containers, pins, schema, backups and pending work."""
+    _run(honcho_cmd.status)
+
+
+@honcho_group.command("logs")
+@click.argument("service", required=False)
+@click.option("--tail", default=200, show_default=True, help="Lines per service.")
+def honcho_logs(service: str | None, tail: int) -> None:
+    """Recent logs of one service (default: all three)."""
+    _run(honcho_cmd.logs, service=service, tail=tail)
+
+
+@honcho_group.command("backup")
+def honcho_backup() -> None:
+    """Take a verified backup generation now (backups/honcho/)."""
+    _run(honcho_cmd.backup, kind="manual")
+
+
+@honcho_group.command("restore")
+@click.argument("generation")
+@click.option("-y", "--yes", "yes_local", is_flag=True, help="Skip confirmation.")
+@click.pass_context
+def honcho_restore(ctx: click.Context, generation: str, yes_local: bool) -> None:
+    """Restore a backup generation (or `latest`) into a new database directory."""
+    _run(honcho_cmd.restore, generation=generation, yes=yes_local or ctx.obj.get("yes", False))
+
+
+@honcho_group.command("destroy")
+@click.option("-y", "--yes", "yes_local", is_flag=True, help="Skip confirmation.")
+@click.option("--no-backup", is_flag=True, help="Skip the final verified backup.")
+@click.option("--purge", is_flag=True, help="Also delete the stored secrets (backups stay).")
+@click.pass_context
+def honcho_destroy(ctx: click.Context, yes_local: bool, no_backup: bool, purge: bool) -> None:
+    """Remove the stack and its database (a final backup is taken first)."""
+    _run(
+        honcho_cmd.destroy,
+        yes=yes_local or ctx.obj.get("yes", False),
+        no_backup=no_backup,
+        purge=purge,
+    )
 
 
 # ---------- local inference engines ----------
