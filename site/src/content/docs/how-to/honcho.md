@@ -81,10 +81,11 @@ state, so VM snapshots, rollback and rebuild don't touch it.
 
 ### Interrupted commands
 
-Every `agx honcho` command records its progress in a journal, and every one of them first settles
-whatever an earlier command left unfinished (Ctrl-C, a crash, a power cut):
+The commands that change Honcho (`up`, `backup`, `restore`, `up --upgrade`, `destroy`, and the
+backup in `export --all`) record their progress in a journal, and each of them first settles
+whatever an earlier one left unfinished (Ctrl-C, a crash, a power cut):
 
-- an interrupted **backup** is discarded, so it never counts as a generation;
+- an unfinished **backup** (no manifest yet) is discarded, so it never counts as a generation;
 - an interrupted **restore** is rolled back: the current database was never touched before the
   switch-over, so nothing changed;
 - an upgrade interrupted **while migrating** is recorded as failed (see [Upgrading](#upgrading));
@@ -202,9 +203,9 @@ partly migrated: the api and deriver stay stopped, `up` and VM snapshot restores
 message names the pre-upgrade generation. Then either
 
 - `agx honcho restore <generation>` brings back the old version and data, or
-- `agx honcho up --upgrade` tries again, to the same or a newer version, once the cause is fixed
-  (the first failure's generation stays the restore point). Going back to the old version by tag
-  is refused; that is what the restore is for.
+- `agx honcho up --upgrade` tries again once the cause is fixed, to any version except the one the
+  failed upgrade started from (the first failure's generation stays the restore point). Going back
+  to that version by tag is refused; that is what the restore is for.
 
 ## With rollback, snapshots and rebuild
 

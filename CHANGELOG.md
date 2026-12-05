@@ -12,7 +12,8 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 - `agx rollback --no-vm-snapshot`: restore only the agent's host archive and leave the VM disk alone (refused with `--data-dir-in-vm`, where the state lives in the VM snapshot).
 
 ### Fixed
-- `agx rollback` restores the archive's `docker-compose.yml` through the same validation as every compose change, before anything else is extracted; a compose that doesn't validate stops the rollback with nothing changed. It used to be extracted raw.
+- `agx rollback` writes the archive's `docker-compose.yml` through the same validation as every compose change (after the rest of the archive, which it may depend on); a compose that doesn't validate fails the rollback and the current one stays in place. It used to be extracted raw.
+- Config errors name the field and the reason but no longer repeat the rejected value, which could be a credential.
 - `agx vm snapshot` and `agx vm restore` hold `.agents.lock` while the VM is down, so they can't interleave with another agx command changing the deployment.
 - Phase journals are flushed to disk (file and directory) at every step, so a power cut can't roll an interrupted command back to an earlier phase.
 - `agx rename` (destination) and `agx import` now refuse reserved names like `create` always did; `honcho` joins the reserved names.

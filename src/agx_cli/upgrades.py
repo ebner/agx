@@ -23,6 +23,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import time
 import uuid
 from dataclasses import dataclass
@@ -646,6 +647,12 @@ def rollback(
     # dir — a mutation like any other; hold the flock so it serializes
     # against parallel create/upgrade/reseat invocations.
     with compose.acquire_lock(cfg.paths.host_data_dir):
+        if vm_snap_name:
+            from agx_cli import honcho_cmd
+
+            # again under the lock, BEFORE the host archive is applied: a
+            # Honcho upgrade may have run while the prompt was open
+            honcho_cmd.check_snapshot_restore(cfg, vm_snap_name)
         # Resolve the agent's service so the container can be stopped
         # before extraction and recreated afterwards. Rolling back a
         # REMOVED agent's archive is legitimate — there's simply no
@@ -913,12 +920,14 @@ def _restore_host_snapshot(cfg: AgentsConfig, archive_path: Path) -> None:
     if it did), and an unprivileged in-VM one has the same problem.
     ``tar -xf`` auto-detects the zstd compression.
 
-    The archive's ``docker-compose.yml`` is never extracted raw: it is
-    staged first, its Honcho blocks (pins, cluster, env generation of that
-    time, possibly of a since-destroyed stack) are replaced with today's
-    (or dropped), and it is published through the validated atomic write
-    BEFORE anything else is extracted — a compose that doesn't validate
-    aborts the rollback with nothing changed.
+    The archive's ``docker-compose.yml`` is never extracted raw: everything
+    else is extracted first (the old compose may reference files only the
+    archive holds, such as a removed agent's ``.env``), then the compose is
+    read from the archive, its Honcho blocks (pins, cluster, env generation
+    of that time, possibly of a since-destroyed stack) are replaced with
+    today's (or dropped), and it is published through the validated atomic
+    write. If that fails, the rollback fails with the current compose in
+    place.
     """
     from agx_cli import honcho_cmd
 
@@ -928,11 +937,19 @@ def _restore_host_snapshot(cfg: AgentsConfig, archive_path: Path) -> None:
         listing = mp.exec_bash(cfg.vm.name, f"sudo tar -tf {vm_archive}", check=False)
         if listing.returncode != 0:
             raise RuntimeFailure(f"cannot read {archive_path.name}: {listing.stderr.strip()}")
-        members = {ln.strip().removeprefix("./") for ln in listing.stdout.splitlines()}
-        if "docker-compose.yml" in members:
+        member = next(
+            (
+                ln.strip()
+                for ln in listing.stdout.splitlines()
+                if ln.strip() in ("docker-compose.yml", "./docker-compose.yml")
+            ),
+            None,
+        )
+        old_compose: str | None = None
+        if member is not None:
             old = mp.exec_bash(
                 cfg.vm.name,
-                f"sudo tar -xOf {vm_archive} --anchored docker-compose.yml",
+                f"sudo tar -xOf {vm_archive} --anchored {shlex.quote(member)}",
                 check=False,
             )
             if old.returncode != 0 or not old.stdout.strip():
@@ -940,18 +957,20 @@ def _restore_host_snapshot(cfg: AgentsConfig, archive_path: Path) -> None:
                     f"could not extract docker-compose.yml from {archive_path.name}; "
                     "nothing was restored"
                 )
-            doc = compose._yaml().load(old.stdout)
-            honcho_cmd.merge_blocks(doc, honcho_cmd.current_blocks(compose.read_compose_doc(cfg)))
-            compose.write_compose_atomically(cfg, doc)
+            old_compose = old.stdout
         mp.exec_bash(
             cfg.vm.name,
             (
                 f"set -eu\n"
-                f"cd {cfg.paths.vm_agents_root}\n"
+                f"cd {shlex.quote(str(cfg.paths.vm_agents_root))}\n"
                 f"sudo tar -xf {vm_archive} --numeric-owner "
-                f"--anchored --exclude=docker-compose.yml\n"
+                f"--anchored --exclude=docker-compose.yml --exclude=./docker-compose.yml\n"
             ),
         )
+        if old_compose is not None:
+            doc = compose._yaml().load(old_compose)
+            honcho_cmd.merge_blocks(doc, honcho_cmd.current_blocks(compose.read_compose_doc(cfg)))
+            compose.write_compose_atomically(cfg, doc)
     finally:
         mp.exec_in_vm(cfg.vm.name, "rm", "-f", vm_archive, check=False)
 

@@ -105,6 +105,13 @@ class Journal:
     def complete(self) -> None:
         with contextlib.suppress(FileNotFoundError):
             self.path.unlink()
+        # the removal must survive a power cut too, or a finished op resumes
+        with contextlib.suppress(OSError):
+            dir_fd = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
 
     def save(self) -> None:
         """Persist a change to :attr:`meta` without completing a phase."""

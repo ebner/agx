@@ -621,7 +621,8 @@ def test_restore_host_snapshot_stages_compose_with_todays_honcho(
 ) -> None:
     """An archive taken while Honcho was installed carries Honcho blocks of
     that time (env files a later destroy deleted): they are replaced with
-    today's, or dropped, and the compose is published BEFORE the data."""
+    today's, or dropped, and the compose is published through the validated
+    write after the data (a removed agent's .env comes from the archive)."""
     from agx_cli import honcho_cmd
 
     archive = cfg.paths.host_data_dir / ".upgrades" / "coder-20260512T120000Z.tar.zst"
@@ -653,7 +654,8 @@ def test_restore_host_snapshot_stages_compose_with_todays_honcho(
 
     upgrades._restore_host_snapshot(cfg, archive)
 
-    assert order == ["compose", "extract"]
+    # data first: the old compose may need files only the archive holds
+    assert order == ["extract", "compose"]
     services = written[0]["services"]
     assert "hermes-coder" in services
     if installed:

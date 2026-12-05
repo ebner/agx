@@ -274,7 +274,7 @@ class FakeVM:
         if "pg_dump" in script:
             content = self.db().content()
             self.dump_bytes = json.dumps(content).encode()
-            lines = [f"AGX_COUNT:{t}:{n}" for t, n in content["counts"].items()]
+            lines = [f"AGX_COUNT:public.{t}:{n}" for t, n in content["counts"].items()]
             lines += [
                 f"AGX_SHA:{hashlib.sha256(self.dump_bytes).hexdigest()}",
                 f"AGX_SIZE:{len(self.dump_bytes)}",
@@ -854,6 +854,10 @@ def test_dump_count_awk_counts_copy_rows(tmp_path: Path) -> None:
         "\\.\n"
         "COPY public.documents (id) FROM stdin;\n"
         "\\.\n"
+        "COPY audit.messages (id) FROM stdin;\n"  # same name, other schema: not counted
+        "1\n"
+        "2\n"
+        "\\.\n"
         "CREATE INDEX ix ON public.messages (id);\n"
     )
     out = subprocess.run(
@@ -871,8 +875,9 @@ def test_dump_count_awk_counts_copy_rows(tmp_path: Path) -> None:
 def test_dump_counts_require_every_table() -> None:
     with pytest.raises(RuntimeFailure, match="lacks Honcho's tables: documents"):
         honcho_cmd._parse_dump_counts(
-            "AGX_COUNT:workspaces:1\nAGX_COUNT:peers:1\nAGX_COUNT:sessions:1\n"
-            "AGX_COUNT:messages:1\n"
+            "AGX_COUNT:public.workspaces:1\nAGX_COUNT:public.peers:1\n"
+            "AGX_COUNT:public.sessions:1\nAGX_COUNT:public.messages:1\n"
+            "AGX_COUNT:audit.documents:7\n"
         )
 
 
@@ -1322,3 +1327,134 @@ def test_status_reports_an_unreadable_journal(
     j.write_text("{oops")
     out = honcho_cmd.status(config_path=config_path, emit=False)
     assert out["pending_operation"].startswith("unreadable journal")
+
+
+# ---------------------------------------------------------------- second review round
+
+
+def test_config_error_never_echoes_a_rejected_url(tmp_path: Path) -> None:
+    p = tmp_path / "c.toml"
+    p.write_text('[honcho]\nllm_base_url = "https://user:hunter2@llm.example.com/v1"\n')
+    with pytest.raises(UserError) as e:
+        cfg_mod.load(p)
+    assert "hunter2" not in str(e.value) and "llm_base_url" in str(e.value)
+
+
+def test_redact_quoted_input_value() -> None:
+    out = honcho_cmd.redact("input_value='postgres://u:p w@h/db' more")
+    assert "p w" not in out and "more" in out
+
+
+def test_mount_arg_quotes_commas() -> None:
+    assert honcho_cmd._mount_arg("/a/b", "/t") == "type=bind,source=/a/b,target=/t"
+    assert honcho_cmd._mount_arg('/a,"b', "/t") == 'type=bind,"source=/a,""b",target=/t'
+
+
+def test_pending_journal_alone_counts_as_installed(cfg: AgentsConfig, fake: FakeVM) -> None:
+    """A restore interrupted after a destroy leaves only a journal and a
+    candidate directory; migrate-data must still see Honcho."""
+    assert not honcho_cmd.is_installed(cfg)
+    _journal(cfg, honcho_cmd.RESTORE_OP, ["verified", "committed"])
+    assert honcho_cmd.is_installed(cfg)
+
+
+def test_recovery_keeps_the_journal_when_the_api_cannot_be_stopped(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    state = honcho_cmd.read_state(cfg)
+    state["upgrading"] = {
+        "generation": "g-20260101T000000Z-00000000",
+        "old_images": state["images"],
+        "new_images": {**state["images"], "app": APP_PIN_NEW},
+    }
+    honcho_cmd.write_state(cfg, state)
+    _journal(cfg, honcho_cmd.UPGRADE_OP, ["quiesced", "backed_up", "migrating", "committed"])
+    real = fake.compose
+    monkeypatch.setattr(
+        honcho_cmd,
+        "_compose",
+        lambda c, *a: _r(rc=1, stderr="daemon gone") if a[0] == "stop" else real(c, *a),
+    )
+    with pytest.raises(RuntimeFailure, match="stopping api/deriver"):
+        honcho_cmd.backup(config_path=config_path, emit=False)
+    assert [j.op for j in honcho_cmd.honcho_journals(cfg)] == [honcho_cmd.UPGRADE_OP]
+    assert "upgrading" in honcho_cmd.read_state(cfg)
+
+
+def test_upgrade_committed_but_journal_write_failed_keeps_running(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agx_cli.journal import Journal
+
+    _key(config_path)
+    _up(config_path)
+    real = Journal.advance
+
+    def advance(self: Journal, phase: str) -> None:
+        if self.op == honcho_cmd.UPGRADE_OP and phase == "committed":
+            raise OSError("disk full")
+        real(self, phase)
+
+    monkeypatch.setattr(Journal, "advance", advance)
+    with pytest.raises(OSError):
+        honcho_cmd.upgrade(tag="v3.9.0", config_path=config_path)
+    state = honcho_cmd.read_state(cfg)
+    assert state["images"]["app"] == APP_PIN_NEW and "failed_upgrade" not in state
+    assert fake.running == set(compose.HONCHO_SERVICES)
+    assert honcho_cmd.honcho_journals(cfg) == []
+
+
+def test_restore_recovery_keeps_the_journal_when_the_container_stays(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    _journal(
+        cfg,
+        honcho_cmd.RESTORE_OP,
+        ["verified", "committed"],
+        new_cluster="c-20260101T000000Z-0000abcd",
+        container="agx-honcho-restore-0000abcd",
+    )
+    real = fake.vm
+    monkeypatch.setattr(
+        honcho_cmd,
+        "_vm",
+        lambda c, *a: (
+            _r(rc=1, stderr="cannot connect") if a[:2] == ("docker", "rm") else real(c, *a)
+        ),
+    )
+    with pytest.raises(RuntimeFailure, match="removing the restore container"):
+        _up(config_path)
+    assert [j.op for j in honcho_cmd.honcho_journals(cfg)] == [honcho_cmd.RESTORE_OP]
+
+
+def test_destroy_does_not_record_a_refused_removal(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    real = fake.compose
+    monkeypatch.setattr(
+        honcho_cmd,
+        "_compose",
+        lambda c, *a: _r(rc=1, stderr="busy") if a[0] == "rm" else real(c, *a),
+    )
+    with pytest.raises(RuntimeFailure, match="removing the Honcho containers"):
+        honcho_cmd.destroy(yes=True, no_backup=True, config_path=config_path)
+    (j,) = honcho_cmd.honcho_journals(cfg)
+    assert not j.is_phase_done("removed")
+    assert honcho_cmd.postgres_dir(cfg).exists()
+
+
+def test_backup_refuses_a_running_db_that_is_not_the_recorded_one(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    fake.db().sysid = "999"
+    with pytest.raises(UserError, match="not the database this deployment recorded"):
+        honcho_cmd.backup(config_path=config_path, emit=False)
+    assert honcho_cmd.list_generations(cfg) == []

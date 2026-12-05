@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import tomlkit
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from agx_cli.errors import UserError
 
@@ -495,6 +495,14 @@ def load(path: Path = DEFAULT_CONFIG_PATH) -> AgentsConfig:
     data = _toml_to_plain(doc)
     try:
         return AgentsConfig.model_validate(data)
+    except ValidationError as e:
+        # field + reason only: pydantic's own text repeats the rejected
+        # value, which can be a credential (a URL with user:password@)
+        details = "; ".join(
+            f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}"
+            for err in e.errors(include_input=False, include_url=False)
+        )
+        raise UserError(f"Config at {path} failed schema validation: {details}") from None
     except Exception as e:
         raise UserError(f"Config at {path} failed schema validation: {e}") from e
 
