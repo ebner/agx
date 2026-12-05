@@ -83,6 +83,43 @@ The **in-VM** engines managed by `agx inference` (see [Local inference](/agx/how
 | `ollama_port` | `11434` | Port of the in-VM Ollama. |
 | `ollama_image`, `llamacpp_image` | `""` | Digest-pinned image refs, written on first `up`. |
 
+## `[honcho]`
+
+The Honcho memory server (see [Honcho](/agx/how-to/honcho/)). Changes take effect with the next
+`agx honcho up`; `image_tag` with `agx honcho up --upgrade`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `image_tag` | `"v3.8.0"` | Honcho release; pinned to its digest on the first `up`. |
+| `llm_base_url` | `"https://openrouter.ai/api/v1"` | OpenAI-compatible endpoint for every LLM role. An `http://` URL counts as local and needs no key. |
+| `keep_backups` | `28` | Routine backup generations kept in `backups/honcho/`; manual, pre-upgrade and pre-destroy ones are never pruned. |
+| `backup_max_age_hours` | `26` | `agx doctor` warns when the newest generation is older. |
+
+`[honcho.models]` — model ids on the LLM endpoint:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `deriver` | `"z-ai/glm-5.3-flash"` | Conclusions from new messages, and the session summaries. |
+| `dialectic` | `"z-ai/glm-5.3-flash"` | Answers about a person (all reasoning levels). |
+| `dream` | `"z-ai/glm-5.3-flash"` | Consolidation and peer cards. |
+
+`[honcho.embedding]` — fixed once the database is initialised:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `model` | `"baai/bge-m3"` | Embedding model. |
+| `dims` | `1024` | Vector size (≤ 2000). |
+| `base_url` | `""` | Empty = `llm_base_url`. |
+| `separate_key` | `false` | `true`: embeddings use their own key (`agx honcho set-key --embedding`). |
+
+`[honcho.limits]` — output-token caps per call:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `deriver_max_output` | `4000` | Deriver (summaries keep Honcho's own limits). |
+| `dialectic_max_output` | `3000` | Dialectic levels above the lowest (which has 250). |
+| `dream_max_output` | `4096` | Both dream specialists. |
+
 ## `[export_cron]`
 
 | Key | Default | Meaning |

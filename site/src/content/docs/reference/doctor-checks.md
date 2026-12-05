@@ -12,7 +12,7 @@ returns the same results as one JSON document (when a check fails, an error docu
 changes, see [Health checks and alerts](/agx/how-to/doctor-cron/).
 
 Per-agent checks are named after the agent, for example `coder.version`. Checks for opt-in features
-(Firecrawl, local inference, Tailscale, host views) only appear once the feature is in use.
+(Firecrawl, local inference, Honcho, Tailscale, host views) only appear once the feature is in use.
 
 ## Deployment checks
 
@@ -34,6 +34,10 @@ Per-agent checks are named after the agent, for example `coder.version`. Checks 
 | `arm64_emulation` | On arm64 with Firecrawl installed: `warn` that `nuq-postgres` runs under emulation. |
 | `firecrawl_running` | `warn` when agents are wired to Firecrawl but its containers aren't running (quiet after `agx firecrawl down`). |
 | `inference_ollama`, `inference_llamacpp` | Health of the in-VM inference engines, once installed. |
+| `honcho_running` | Once Honcho is installed: `warn` when one of its containers isn't running or healthy (quiet after `agx honcho down`). |
+| `honcho_config` | `warn` when the configuration Honcho loaded differs from what agx rendered from `[honcho]` (names the field). |
+| `honcho_backup` | `warn` when there is no backup generation yet, or the newest is older than `[honcho].backup_max_age_hours`. |
+| `honcho_journal` | `warn` on an interrupted Honcho operation, or a failed upgrade (names the generation to restore). |
 | `tailscale` | After `agx tailscale up`: `warn` when the VM isn't connected to the tailnet. |
 | `<name>.host_view` | A registered `agx access mount` view that isn't mounted, or is stale. |
 
@@ -74,6 +78,10 @@ alert on warn+ exit codes. Currently checks:
 - `inference_ollama` / `inference_llamacpp` health probes and the
   `arm64_emulation` check fire when the respective stacks are
   installed.
+- `honcho_running`, `honcho_config`, `honcho_backup`, `honcho_journal` once
+  Honcho is installed. Always `warn`, never `fail`: `agx upgrade` rolls an
+  agent back on a failing check, and a memory-server problem must not do that
+  (see [Honcho](/agx/how-to/honcho/#troubleshooting)).
 - `disk_space` — warn < 15% free, fail < 5%.
 - `vm_memory` — warn < 1 GiB available, fail < 256 MiB. Reads
   `MemAvailable` from `/proc/meminfo` (kernel's reclaim-aware

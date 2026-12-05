@@ -6,6 +6,14 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 
 ## [Unreleased]
 
+### Added
+- `agx honcho`: a self-hosted [Honcho](https://github.com/plastic-labs/honcho) memory server per VM (api, deriver and Postgres with pgvector; data in `<data-dir>/honcho/postgres/`), configured in `[honcho]`. Defaults from a model benchmark: GLM 5.3 Flash for every role and `bge-m3` (1024 dims) embeddings via OpenRouter, about $0.30 a month at a few hundred messages. `up` checks the database directory before every start, runs migrations only in its own jobs and verifies inside both containers that Honcho loaded the rendered settings (authentication on, webhooks, telemetry and experimental features off). Backups are verified generations in `backups/honcho/`, also taken by `agx export --all`; `restore` goes into a new database directory; `up --upgrade` stops the stack, takes a verified pre-upgrade backup restored into a scratch database as proof, and on failure leaves the stack stopped with the exact restore command. Agent rollback, VM snapshot restore and `vm rebuild` keep Honcho consistent; `migrate-data` refuses while it is installed. Supported on libvirt with the data dir on the host; other backends and `--data-dir-in-vm` are refused for now. Agents aren't connected to it yet. See https://ebner.github.io/agx/how-to/honcho/
+- `agx doctor`: `honcho_running`, `honcho_config`, `honcho_backup` and `honcho_journal` (warnings only, so they can never roll back an unrelated agent upgrade).
+
+### Fixed
+- `agx rename` (destination) and `agx import` now refuse reserved names like `create` always did; `honcho` joins the reserved names.
+- `agx export --all` attempts every export even when one fails, then exits non-zero naming the failures (it used to stop at the first).
+
 ### Security
 - `agx mount add` refuses host folders that are, are inside, or contain credentials or agx state: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.docker`, `~/.codex`, `~/.claude`, `~/.config/gh`, `~/.config/gcloud`, keyrings and browser profiles (Linux and macOS locations), `~/.config/agx`, the data dir (every agent's `.env` and `auth.json`), the `agx access` view root and every registered view. That includes `~` and `/`. A read-only mount protects a file from changes, not the secret in it from use.
 - `agx mount add --rw` warns when the folder is a git checkout, contains checkouts, or is git metadata itself (`.git`, `.git/hooks`): an agent that can write `.git/hooks` or `.git/config` gets code run as you on the next host-side git command.
