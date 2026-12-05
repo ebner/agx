@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -365,6 +366,84 @@ class UpgradesConfig(BaseModel):
     keep_generations: int = Field(default=2, ge=0)
 
 
+class HonchoModelsConfig(BaseModel):
+    """Model per Honcho role, as ids on the LLM endpoint (``llm_base_url``).
+
+    Defaults are the result of the 2026-12 model bench (``bench/honcho``):
+    GLM 5.3 Flash for every role. ``deriver`` also drives the summaries;
+    ``dialectic`` all five reasoning levels; ``dream`` both specialists.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    deriver: str = "z-ai/glm-5.3-flash"
+    dialectic: str = "z-ai/glm-5.3-flash"
+    dream: str = "z-ai/glm-5.3-flash"
+
+
+class HonchoEmbeddingConfig(BaseModel):
+    """Embedding model. Its identity (model, dims, endpoint) is fixed when
+    the database is first initialised — Honcho stores vectors of this exact
+    shape, and changing the model means re-embedding everything."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str = "baai/bge-m3"
+    dims: int = Field(default=1024, ge=64, le=2000)
+    # Empty = the LLM endpoint (``[honcho].llm_base_url``).
+    base_url: str = ""
+    # True: embeddings use their own key (``agx honcho set-key --embedding``),
+    # so an exhausted LLM budget can't also stop memory search.
+    separate_key: bool = False
+
+
+class HonchoLimitsConfig(BaseModel):
+    """Output-token caps per role — the guard against runaway (looping)
+    generations: a capped call costs at most this many output tokens."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    deriver_max_output: int = Field(default=4000, ge=1000, le=32000)
+    dialectic_max_output: int = Field(default=3000, ge=500, le=32000)
+    dream_max_output: int = Field(default=4096, ge=1000, le=32000)
+
+
+class HonchoConfig(BaseModel):
+    """Project-scoped Honcho memory server (``agx honcho``). Nothing here
+    takes effect until ``agx honcho up``; changes need another ``up``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Upstream release tag, digest-pinned on first ``up`` (the state file
+    # holds the pin; ``up --upgrade`` re-resolves).
+    image_tag: str = "v3.8.0"
+    # OpenAI-compatible endpoint for every LLM role (and embeddings unless
+    # ``[honcho.embedding].base_url`` is set).
+    llm_base_url: str = "https://openrouter.ai/api/v1"
+    # Routine backup generations kept in ``backups/honcho/``. Manual,
+    # pre-upgrade and pre-destroy generations are never pruned automatically.
+    keep_backups: int = Field(default=28, ge=1)
+    # ``agx doctor`` warns when the newest backup is older than this.
+    backup_max_age_hours: int = Field(default=26, ge=1)
+    models: HonchoModelsConfig = Field(default_factory=HonchoModelsConfig)
+    embedding: HonchoEmbeddingConfig = Field(default_factory=HonchoEmbeddingConfig)
+    limits: HonchoLimitsConfig = Field(default_factory=HonchoLimitsConfig)
+
+    @field_validator("llm_base_url")
+    @classmethod
+    def _validate_llm_url(cls, v: str) -> str:
+        if not v.startswith(("https://", "http://")):
+            raise ValueError("llm_base_url must be an http(s) URL")
+        return v.rstrip("/")
+
+    @field_validator("image_tag")
+    @classmethod
+    def _validate_tag(cls, v: str) -> str:
+        if not re.fullmatch(r"v\d+\.\d+\.\d+", v):
+            raise ValueError("image_tag must be a release tag like v3.8.0")
+        return v
+
+
 class AgentsConfig(BaseModel):
     """Top-level toolkit config."""
 
@@ -380,6 +459,7 @@ class AgentsConfig(BaseModel):
     export_cron: ExportCronConfig = Field(default_factory=ExportCronConfig)
     doctor_cron: DoctorCronConfig = Field(default_factory=DoctorCronConfig)
     upgrades: UpgradesConfig = Field(default_factory=UpgradesConfig)
+    honcho: HonchoConfig = Field(default_factory=HonchoConfig)
 
 
 def load(path: Path = DEFAULT_CONFIG_PATH) -> AgentsConfig:
