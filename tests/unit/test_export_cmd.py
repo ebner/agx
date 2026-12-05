@@ -684,3 +684,38 @@ def test_prune_never_touches_an_agent_whose_name_extends_this_one(tmp_path: Path
     deleted = _prune_old_archives("foo", tmp_path, keep_last=1)
     assert sorted(p.name for p in deleted) == [f"foo-{s}.tar.zst" for s in stamps[:2]]
     assert all((tmp_path / f"foo-bar-{s}.tar.zst").exists() for s in stamps)
+
+
+def test_export_all_attempts_everything_and_reports_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agx_cli import config as cfg_mod
+    from agx_cli import export_cmd, honcho_cmd
+    from agx_cli.config import AgentsConfig, PathsConfig
+    from agx_cli.errors import RuntimeFailure
+
+    data = tmp_path / "data"
+    data.mkdir()
+    cfg = AgentsConfig(paths=PathsConfig(host_data_dir=str(data)))
+    p = tmp_path / "c.toml"
+    cfg_mod.save(cfg, p)
+    doc = {"services": {"hermes-coder": {}, "hermes-coder2": {}}}
+    monkeypatch.setattr(export_cmd.compose, "read_compose_doc", lambda cfg: doc)
+    done: list[str] = []
+
+    def fake_export(name: str, **kw: object) -> Path:
+        if name == "coder":
+            raise RuntimeError("disk full")
+        done.append(name)
+        return data / f"{name}.tar.zst"
+
+    monkeypatch.setattr(export_cmd, "export", fake_export)
+    monkeypatch.setattr(honcho_cmd, "read_state", lambda cfg: {"initialized": True})
+    calls: list[str] = []
+    monkeypatch.setattr(
+        honcho_cmd, "backup", lambda **kw: calls.append(kw["kind"]) or {"generation": "g-x"}
+    )
+    with pytest.raises(RuntimeFailure, match="1 export"):
+        export_cmd.export_all(config_path=p)
+    assert done == ["coder2"]
+    assert calls == ["routine"]

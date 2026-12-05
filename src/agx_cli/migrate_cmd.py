@@ -166,6 +166,14 @@ def migrate_data(
     from agx_cli import access_cmd
 
     access_cmd.refuse_if_view_registered(cfg, None, "migrate the data dir into the VM")
+    from agx_cli import honcho_cmd
+
+    if honcho_cmd.is_installed(cfg):
+        raise UserError(
+            "Honcho is installed, and agx doesn't support Honcho with the data dir inside the VM "
+            "yet (its database and secrets would live on the VM disk). Back it up and remove it "
+            "first: `agx honcho destroy` (takes a final verified backup)."
+        )
 
     peek = Journal.find_resumable(cfg.paths.host_data_dir, MIGRATE_OP, cfg.vm.name)
     if peek is None and cfg.paths.data_dir_in_vm:

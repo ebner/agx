@@ -610,3 +610,22 @@ def test_merge_blocks_puts_current_honcho_into_old_compose(
     assert set(old["services"]) == {"coder", *compose.HONCHO_SERVICES}
     assert old["services"]["honcho-api"]["image"] == APP_PIN
     assert old["networks"][compose.HONCHO_NETWORK] == {"internal": True}
+
+
+def test_rebuild_reattaches_honcho_before_agents_start() -> None:
+    from agx_cli import vm
+
+    phases = vm.REBUILD_PHASES
+    assert phases.index("honcho_reattached") < phases.index("services_started")
+
+
+def test_migrate_data_refused_with_honcho(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agx_cli import access_cmd, migrate_cmd
+
+    _key(config_path)
+    _up(config_path)
+    monkeypatch.setattr(access_cmd, "refuse_if_view_registered", lambda *a, **k: None)
+    with pytest.raises(UserError, match="Honcho is installed"):
+        migrate_cmd.migrate_data(yes=True, config_path=config_path)

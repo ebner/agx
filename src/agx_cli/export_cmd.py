@@ -243,25 +243,53 @@ def export_all(
     per-agent completion is narrated via ``ui.progress`` on stderr so
     ``--json`` stdout stays a single object.
     """
+    from agx_cli import honcho_cmd
+
     cfg = cfg_mod.load(config_path)
     doc = compose.read_compose_doc(cfg)
     archives: list[Path] = []
+    failures: list[str] = []
+    # Every export is attempted; one failure doesn't skip the others (the
+    # Honcho backup least of all). The exit status reports any failure.
     for svc in doc.get("services") or {}:
         for at in AGENT_TYPES:
             prefix = f"{at}-"
             if svc.startswith(prefix):
                 name = svc[len(prefix) :]
-                archive = export(name, to=to, config_path=config_path, emit=False)
+                try:
+                    archive = export(name, to=to, config_path=config_path, emit=False)
+                except Exception as e:
+                    failures.append(f"{name}: {e}")
+                    ui.warn(f"export of {name!r} failed: {e}")
+                    continue
                 ui.progress(f"exported {name!r} -> {archive}")
                 archives.append(archive)
+    honcho_gen: str | None = None
+    if honcho_cmd.read_state(cfg).get("initialized"):
+        try:
+            honcho_gen = honcho_cmd.backup(kind="routine", config_path=config_path, emit=False)[
+                "generation"
+            ]
+            ui.progress(f"backed up honcho -> backups/honcho/{honcho_gen}")
+        except Exception as e:
+            failures.append(f"honcho: {e}")
+            ui.warn(f"honcho backup failed: {e}")
+    if failures:
+        raise RuntimeFailure(
+            f"{len(failures)} export(s) failed ({len(archives)} succeeded):\n  "
+            + "\n  ".join(failures)
+        )
     if emit:
+        lines = [f"exported -> {p}" for p in archives]
+        if honcho_gen:
+            lines.append(f"honcho -> backups/honcho/{honcho_gen}")
         ui.emit(
-            {"exported": [str(p) for p in archives], "count": len(archives)},
-            human=(
-                "\n".join(f"exported -> {p}" for p in archives)
-                if archives
-                else "no agents to export"
-            ),
+            {
+                "exported": [str(p) for p in archives],
+                "count": len(archives),
+                "honcho_backup": honcho_gen,
+            },
+            human="\n".join(lines) if lines else "no agents to export",
         )
     return archives
 

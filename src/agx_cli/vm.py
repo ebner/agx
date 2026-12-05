@@ -661,6 +661,7 @@ REBUILD_PHASES = [
     "vm_destroyed",
     "vm_initted",
     "state_restored",
+    "honcho_reattached",
     "services_started",
     "sidecars_started",
 ]
@@ -859,6 +860,23 @@ def rebuild(
                 ui.progress(f"importing {name!r} from {archives[-1].name}...")
                 export_cmd.import_archive(name, archives[-1], config_path=config_path, emit=False)
             journal.advance("state_restored")
+
+        if not journal.is_phase_done("honcho_reattached"):
+            # Honcho's data, secrets and compose blocks survive on the host
+            # share; the fresh VM only needs its containers recreated. Done
+            # BEFORE the agents start (they would otherwise come up without
+            # their memory server) and through the normal checked `up`
+            # (storage check, probes). Required, not best-effort: a failure
+            # leaves the rebuild journal open. Older journals don't declare
+            # the phase — the step still runs (it is idempotent).
+            from agx_cli import honcho_cmd
+
+            hstate = honcho_cmd.read_state(cfg)
+            if hstate.get("initialized") and not hstate.get("stopped"):
+                ui.progress("re-attaching the Honcho stack...")
+                honcho_cmd.up_locked(cfg, lock_held=True)
+            if "honcho_reattached" in journal.phases:
+                journal.advance("honcho_reattached")
 
         if not journal.is_phase_done("services_started"):
             # `docker compose up -d` per service via compose_runner, so a
@@ -1108,6 +1126,13 @@ def destroy(*, yes: bool = False, config_path: Path = cfg_mod.DEFAULT_CONFIG_PAT
     ):
         raise UserError("aborted by user")
     mp.delete_vm(cfg.vm.name, purge=True)
+    from agx_cli import honcho_cmd
+
+    if honcho_cmd.is_installed(cfg):
+        ui.warn(
+            "Honcho's database, secrets and backups stay in the data dir (honcho/, "
+            "backups/honcho/); after `agx vm init`, `agx honcho up` brings the stack back"
+        )
     ui.emit({"vm": cfg.vm.name, "status": "destroyed"}, human=f"{cfg.vm.name}: destroyed")
 
 
