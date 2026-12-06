@@ -37,7 +37,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from agx_cli import compose_runner, hermes_config, honcho_cmd, mp, secretfile, ui
+from agx_cli import compose, compose_runner, hermes_config, honcho_cmd, mp, secretfile, ui
 from agx_cli.agents_cmd import service_name
 from agx_cli.config import AgentsConfig
 from agx_cli.errors import RuntimeFailure, UserError
@@ -1591,16 +1591,38 @@ def doctor_rows(cfg: AgentsConfig, target: str | None = None) -> list[tuple[str,
                     problems.append("Honcho answered a request without a key")
             except Exception:
                 problems.append("the access check did not run")
-        rows.append(
-            (
-                name,
-                "warn" if problems else "ok",
-                "; ".join(problems) + f" (`agx memory enable honcho {agent}` repairs it)"
-                if problems
-                else f"connected to workspace {ws}",
+        if problems:
+            rows.append(
+                (
+                    name,
+                    "warn",
+                    "; ".join(problems) + f" (`agx memory enable honcho {agent}` repairs it)",
+                )
             )
-        )
+        elif not _fixed_hostname(cfg, agent):
+            rows.append(
+                (
+                    name,
+                    "warn",
+                    f"connected to workspace {ws}, but the container's hostname changes on every "
+                    f"recreate, so Honcho files its sessions under a new scope each time: "
+                    f"`agx reseat {agent}`",
+                )
+            )
+        else:
+            rows.append((name, "ok", f"connected to workspace {ws}"))
     return rows
+
+
+def _fixed_hostname(cfg: AgentsConfig, agent: str) -> bool:
+    """Does the agent's compose service set a hostname (the template does since
+    2026-12; older services get it with `agx reseat`)?"""
+    try:
+        doc = compose.load_compose(cfg.paths.host_data_dir / "docker-compose.yml")
+        svc = (doc.get("services") or {}).get(service_name(agent, "hermes"))
+    except Exception:
+        return True  # can't tell: don't nag
+    return not isinstance(svc, dict) or bool(svc.get("hostname"))
 
 
 def _defuse_params(cfg: AgentsConfig, agent: str) -> str | None:

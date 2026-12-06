@@ -137,6 +137,12 @@ Honcho itself is down, is abandoned by `agx memory disable <agent>`, which doesn
 `agx memory disable <agent> --purge` also deletes the workspace of an agent that is already
 disconnected.
 
+Agents created before agx gave Hermes containers a fixed hostname (`hermes-<name>`) should get
+`agx reseat <agent>` before you connect them. The plugin files every session under a Honcho
+"scope" named after the container's hostname, and Docker's default hostname changes with every
+recreate, so each upgrade or reseat would otherwise start a new scope. `agx doctor` points this
+out for connected agents.
+
 ### Connected agents and the rest of agx
 
 - **`agx rename`** hands the workspace over to the new name. Inside Honcho the agent keeps its old

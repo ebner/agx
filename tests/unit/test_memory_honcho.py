@@ -1308,3 +1308,27 @@ def test_ensure_workspaces_takes_back_a_bare_recreation(
     assert notes and "already re-created it" in notes[0]
     assert fake.configs[ws]["custom_instructions"] == mh.LANGUAGE_INSTRUCTIONS
     assert mh.read_registry(cfg)["workspaces"][ws]["uid"] == "uid-recreated"
+
+
+def test_doctor_rows_ask_for_a_fixed_hostname(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    """Plugin 1.3.0 files sessions under a scope named after the hostname;
+    Docker's default (the container id) changes on every recreate."""
+    _enable(config_path, peer_name="alice")
+    compose_file = cfg.paths.host_data_dir / "docker-compose.yml"
+    compose_file.write_text(f"services:\n  hermes-{AGENT}:\n    image: x\n")
+    (row,) = mh.doctor_rows(cfg)
+    assert row[1] == "warn" and f"agx reseat {AGENT}" in row[2]
+    compose_file.write_text(
+        f"services:\n  hermes-{AGENT}:\n    image: x\n    hostname: hermes-{AGENT}\n"
+    )
+    (row,) = mh.doctor_rows(cfg)
+    assert row[1] == "ok"
+
+
+def test_hermes_fragment_has_a_fixed_hostname(cfg: AgentsConfig) -> None:
+    from agx_cli import compose
+
+    frag = compose.hermes_service_fragment(name="coder", cfg=cfg, port=8642, image_tag="v0.23.6")
+    assert frag["hostname"] == "hermes-coder"

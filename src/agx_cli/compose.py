@@ -618,10 +618,16 @@ def hermes_service_fragment(
     recreate), PATH the image ``Config.Env`` PATH (incl. the
     ``/opt/hermes/bin`` wrapper). Tool subprocesses get Hermes'
     per-profile ``$HERMES_HOME/home`` on top of that.
+
+    A fixed ``hostname``: Docker's default is the container id, which
+    changes on every recreate, and Hermes' Honcho plugin files every
+    session under a Honcho scope named after the short hostname — so each
+    recreate started a new scope and stranded the old one.
     """
     return {
         "image": f"{HERMES_IMAGE_BASE}:{image_tag}",
         "container_name": f"hermes-{name}",
+        "hostname": f"hermes-{name}",
         "restart": "unless-stopped",
         "command": "gateway run",
         "ports": [f"127.0.0.1:{port}:8642"],

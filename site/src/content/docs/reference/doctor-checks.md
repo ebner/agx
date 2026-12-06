@@ -38,7 +38,7 @@ Per-agent checks are named after the agent, for example `coder.version`. Checks 
 | `honcho_config` | `warn` when the configuration Honcho loaded differs from what agx rendered from `[honcho]` (names the field). |
 | `honcho_backup` | `warn` when there is no backup generation yet, or the newest is older than `[honcho].backup_max_age_hours`. |
 | `honcho_journal` | `warn` on an interrupted Honcho operation, an unreadable Honcho journal, or a failed upgrade (names the generation to restore). |
-| `<name>.honcho_memory` | One per agent connected to Honcho. `warn` when its memory provider isn't Honcho, the pinned plugin isn't installed and enabled, its `honcho.json` doesn't name its workspace, `HONCHO_*` variables override the settings, Honcho doesn't accept its key, or Honcho isn't running; `agx memory enable honcho <name>` repairs the agent side. The key is only sent when `honcho.json` points at `honcho-api`. `agx doctor <name>` checks only that agent. Details carry no peer names. |
+| `<name>.honcho_memory` | One per agent connected to Honcho. `warn` when its memory provider isn't Honcho, the pinned plugin isn't installed and enabled, its `honcho.json` doesn't name its workspace, `HONCHO_*` variables override the settings, Honcho doesn't accept its key, or Honcho isn't running; `agx memory enable honcho <name>` repairs the agent side. The key is only sent when `honcho.json` points at `honcho-api`. Also `warn`s when the agent's compose service has no fixed `hostname` (`agx reseat <name>`). `agx doctor <name>` checks only that agent. Details carry no peer names. |
 | `tailscale` | After `agx tailscale up`: `warn` when the VM isn't connected to the tailnet. |
 | `<name>.host_view` | A registered `agx access mount` view that isn't mounted, or is stale. |
 
