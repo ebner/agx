@@ -142,11 +142,12 @@ disconnected.
 - **`agx rename`** hands the workspace over to the new name. Inside Honcho the agent keeps its old
   peer name, which is part of what Honcho has stored.
 - **`agx remove`** asks separately whether to delete the agent's Honcho workspace too (backups in
-  `backups/honcho/` keep it). `--purge-memory` deletes it and `--keep-memory` keeps it without
+  `backups/honcho/` keep it), also when an earlier `agx memory disable` left it disconnected. `--purge-memory` deletes it and `--keep-memory` keeps it without
   asking; with `--yes` or `--json` one of them is required, so a script never deletes memories by
   accident. With `--keep-data` the workspace is kept (so `--purge-memory` is refused with it), and
   `agx create --reuse-data` followed by `agx memory enable honcho` reconnects it. An interrupted
-  remove continues with the choices it started with.
+  remove continues with the choices it started with. While an `agx memory` change of the agent is
+  unfinished, `remove`, `rename`, `import`, `rollback` and `create --reuse-data` refuse.
 - **`agx import`, `agx rollback`, `agx create --reuse-data` and `agx start`** can bring back files
   from another time. agx's record wins: Honcho settings that agx wrote but no longer recognises (an old key,
   another agent's workspace) are removed and the agent falls back to built-in memory; an agent agx

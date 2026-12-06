@@ -1397,13 +1397,12 @@ def test_remove_of_a_connected_agent_never_deletes_memory_implicitly(
 def test_remove_releases_the_workspace_before_deleting_the_data(
     cfg: AgentsConfig, saved_config: Path, stub_runners, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agx_cli import agents_cmd
     from agx_cli.memory import honcho as memory_honcho
 
     create(name="coder", agent_type="hermes", config_path=saved_config)
     _connect_to_honcho(cfg)
     seen: list[tuple[str, bool, bool]] = []
-    monkeypatch.setattr(agents_cmd, "honcho_cmd_running", lambda cfg: True)
+    monkeypatch.setattr(memory_honcho, "require_serving", lambda cfg: None)
     monkeypatch.setattr(
         memory_honcho,
         "release_on_remove",

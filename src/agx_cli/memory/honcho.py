@@ -660,10 +660,8 @@ def prepare(
     return {"peer_name": peer}
 
 
-def _preflight(
-    cfg: AgentsConfig, agent: str, *, replace: bool, journal: Journal | None
-) -> dict[str, Any]:
-    """Read-only checks under the lock."""
+def require_serving(cfg: AgentsConfig) -> None:
+    """Honcho is up, settled and reachable for agents."""
     state = honcho_cmd.read_state(cfg)
     if not state.get("initialized") or state.get("stopped"):
         raise UserError("Honcho is not running: `agx honcho up` first")
@@ -676,6 +674,13 @@ def _preflight(
         )
     if honcho_cmd.api_reachable_for_agents(cfg) is not True:
         raise UserError("honcho-api is not reachable for agents: `agx honcho up` first")
+
+
+def _preflight(
+    cfg: AgentsConfig, agent: str, *, replace: bool, journal: Journal | None
+) -> dict[str, Any]:
+    """Read-only checks under the lock."""
+    require_serving(cfg)
     info = inspect_agent(cfg, agent, installer=True)
     if not info.get("installer_ok"):
         raise UserError(
@@ -1237,7 +1242,17 @@ def reconcile(cfg: AgentsConfig, agent: str) -> str | None:
             f"`agx memory enable honcho {agent}` reconnects it (same workspace)."
         )
     else:
-        msg = f"removed Honcho settings from {agent!r} that agx doesn't know (workspace {block_ws})"
+        known = read_registry(cfg)["workspaces"].get(str(block_ws)) or {}
+        if known.get("agent") == agent and known.get("status") == "detached":
+            msg = (
+                f"{agent!r}'s files still carried its old Honcho settings (workspace {block_ws}, "
+                f"disconnected); removed. `agx memory enable honcho {agent}` reconnects it."
+            )
+        else:
+            msg = (
+                f"removed Honcho settings from {agent!r} that agx didn't write for it "
+                f"(workspace {block_ws})"
+            )
     ui.warn(msg)
     return msg
 
@@ -1273,7 +1288,17 @@ def release_on_remove(
         if e.get("agent") != agent:
             continue
         status = e.get("status")
-        if wsid == ws and choice == "purge" and status in ("enabled", "pending", "purge-pending"):
+        if (
+            wsid == ws
+            and choice == "purge"
+            and status
+            in (
+                "enabled",
+                "pending",
+                "detached",
+                "purge-pending",
+            )
+        ):
             ui.progress(f"honcho: deleting {agent!r}'s workspace {wsid} ...")
             _set_entry(cfg, wsid, status="purge-pending")
             _api_delete_workspace(cfg, wsid, e.get("uid"))
@@ -1440,6 +1465,8 @@ def doctor_rows(cfg: AgentsConfig, target: str | None = None) -> list[tuple[str,
     except UserError as err:
         return [("honcho_memory", "warn", str(err))]
     rows: list[tuple[str, str, str]] = []
+    state = honcho_cmd.read_state(cfg)
+    serving = bool(state.get("initialized")) and not state.get("stopped")
     for ws, e in reg["workspaces"].items():
         if e.get("status") not in ("pending", "enabled"):
             continue
@@ -1450,6 +1477,11 @@ def doctor_rows(cfg: AgentsConfig, target: str | None = None) -> list[tuple[str,
         if e.get("status") == "pending":
             rows.append(
                 (name, "warn", "an enable is unfinished: run `agx memory enable honcho` again")
+            )
+            continue
+        if not serving:
+            rows.append(
+                (name, "warn", "connected, but Honcho is not running: the agent has no memory")
             )
             continue
         try:
@@ -1503,10 +1535,20 @@ def doctor_rows(cfg: AgentsConfig, target: str | None = None) -> list[tuple[str,
 def reconcile_best_effort(cfg: AgentsConfig, agent: str) -> None:
     """For lifecycle commands: never fail them over Honcho; say what's left."""
     try:
-        if read_registry(cfg)["workspaces"] or (
-            inspect_agent(cfg, agent).get("honcho_json") or {}
-        ).get("block"):
-            reconcile(cfg, agent)
+        managed = bool(read_registry(cfg)["workspaces"])
+    except Exception:
+        managed = True  # unreadable: say so below
+    try:
+        if not managed:
+            # agx manages no workspace: only an archive from elsewhere can bring
+            # agx-written settings; stay silent for agents that never had any
+            try:
+                block = (inspect_agent(cfg, agent).get("honcho_json") or {}).get("block")
+            except Exception:
+                return
+            if not block:
+                return
+        reconcile(cfg, agent)
     except Exception as e:
         ui.warn(
             f"honcho: could not check {agent!r}'s Honcho settings ({e}); `agx doctor` shows them"

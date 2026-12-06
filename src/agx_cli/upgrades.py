@@ -569,6 +569,10 @@ def rollback(
     safety export fails.
     """
     cfg = cfg_mod.load(config_path)
+    from agx_cli.agents_cmd import _refuse_pending_memory
+
+    # restored files could contradict an unfinished memory change's journal
+    _refuse_pending_memory(cfg, name, "roll back")
 
     archive: Path | None = None
     vm_only = False

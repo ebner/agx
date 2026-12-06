@@ -1580,7 +1580,11 @@ def _check_honcho(cfg: AgentsConfig, report: DoctorReport, target: str | None = 
         report.add(name, status, detail)
     from agx_cli.memory import honcho as memory_honcho
 
-    for name, status, detail in memory_honcho.doctor_rows(cfg, target):
+    try:
+        rows = memory_honcho.doctor_rows(cfg, target)
+    except Exception as err:  # warn-only: never abort doctor (or an upgrade's gate)
+        rows = [("honcho_memory", "warn", f"could not check the agents' Honcho wiring ({err})")]
+    for name, status, detail in rows:
         report.add(name, status, detail)
 
 

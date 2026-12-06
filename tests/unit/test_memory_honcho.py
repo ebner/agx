@@ -644,8 +644,11 @@ def test_remove_needs_an_explicit_memory_choice(
     assert choose(**{**base, "keep_data": True}, interactive=False) == "keep"
     with pytest.raises(UserError, match="exclude each other"):
         choose(**{**base, "purge_memory": True, "keep_memory": True}, interactive=False)
-    _disable(config_path)
-    assert choose(**base, interactive=False) is None  # not connected: no question
+    _disable(config_path)  # keeps the workspace, detached: still asked (#H2)
+    with pytest.raises(UserError, match="disconnected Honcho workspace"):
+        choose(**base, interactive=False)
+    _disable(config_path, purge=True)
+    assert choose(**base, interactive=False) is None  # nothing left: no question
 
 
 def test_disable_is_the_way_out_of_a_stuck_enable(
@@ -860,7 +863,7 @@ def test_reconcile_removes_settings_agx_does_not_know(
     fake.block = {"schemaVersion": 2, "workspace": "agx-ffffffffffff", "apiKey": "eyJx.y.z"}
     fake.provider, fake.plugin_enabled = "honcho", True
     msg = mh.reconcile(cfg, AGENT)
-    assert msg and "doesn't know" in msg
+    assert msg and "didn't write for it" in msg
     assert fake.provider is None and fake.block is None and not fake.plugin_enabled
 
 
@@ -1088,3 +1091,73 @@ def test_redaction_covers_opaque_bearer_tokens() -> None:
 
     out = ui.redact_secrets("Authorization: Bearer abcd1234efgh5678 failed; api_key=zzzzzzzz9")
     assert "abcd1234efgh5678" not in out and "zzzzzzzz9" not in out
+
+
+# ---------------------------------------------------------------- C2 Plan-agent review fixes
+
+
+def test_remove_purges_a_disconnected_workspace_on_request(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    ws = _enable(config_path, peer_name="alice")["workspace"]
+    _disable(config_path)  # detached, still under the name
+    mh.release_on_remove(cfg, AGENT, "purge", ws, keep_data=False)
+    assert ws not in fake.workspaces
+    assert mh.read_registry(cfg)["workspaces"][ws]["status"] == "purged"
+
+
+def test_reconcile_names_a_known_disconnected_workspace(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    ws = _enable(config_path, peer_name="alice")["workspace"]
+    saved = dict(fake.block or {})
+    _disable(config_path)
+    fake.block = saved  # e.g. create --reuse-data of a remove --keep-data
+    msg = mh.reconcile(cfg, AGENT)
+    assert msg and "old Honcho settings" in msg and ws in msg
+
+
+def test_doctor_rows_when_honcho_is_stopped(
+    cfg: AgentsConfig, config_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable(config_path, peer_name="alice")
+    state = dict(mh.honcho_cmd.read_state(cfg), stopped=True)
+    monkeypatch.setattr(mh.honcho_cmd, "read_state", lambda cfg: state)
+    fake.calls.clear()
+    (row,) = mh.doctor_rows(cfg)
+    assert row[1] == "warn" and "not running" in row[2] and not fake.calls
+
+
+def test_best_effort_is_silent_for_agents_without_honcho(
+    cfg: AgentsConfig, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warned: list[str] = []
+    monkeypatch.setattr(mh.ui, "warn", warned.append)
+
+    def broken(*a: object, **k: object) -> dict[str, object]:
+        raise RuntimeFailure("container restarting")
+
+    monkeypatch.setattr(mh, "inspect_agent", broken)
+    mh.reconcile_best_effort(cfg, AGENT)
+    assert warned == []
+
+
+def test_rollback_import_and_reuse_refuse_a_pending_memory_change(
+    cfg: AgentsConfig, config_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agx_cli import export_cmd, upgrades
+
+    monkeypatch.setattr(mh, "memory_journals", lambda cfg, agent: [object()])
+    with pytest.raises(UserError, match="unfinished"):
+        upgrades.rollback(AGENT, config_path=config_path)
+    with pytest.raises(UserError, match="unfinished"):
+        export_cmd.import_archive(AGENT, config_path, config_path=config_path)
+
+
+def test_redaction_leaves_agent_names_alone() -> None:
+    from agx_cli import ui
+
+    assert ui.redact_secrets("hermes-sk-research-assistant") == "hermes-sk-research-assistant"
+    assert "abcdefghijklmnopqrstuvwxyz" not in ui.redact_secrets(
+        "key sk-abcdefghijklmnopqrstuvwxyz"
+    )

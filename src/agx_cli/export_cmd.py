@@ -334,6 +334,10 @@ def import_archive(
     cfg = cfg_mod.load(config_path)
     if not archive_path.exists():
         raise UserError(f"archive not found: {archive_path}")
+    from agx_cli.agents_cmd import _refuse_pending_memory
+
+    # restored files could contradict an unfinished memory change's journal
+    _refuse_pending_memory(cfg, name, "import into")
 
     if cfg.paths.data_dir_in_vm:
         from agx_cli import mp
@@ -423,8 +427,8 @@ def import_archive(
 def _reconcile_imported(cfg: AgentsConfig, name: str) -> None:
     """Imported files may carry Honcho settings agx's record disagrees with
     (another agent's or another deployment's workspace and key). A running
-    agent is reconciled now; a stopped one when agx next starts it through
-    create --reuse-data (or `agx doctor` flags it)."""
+    agent is reconciled now; a stopped one by the next `agx start` (or
+    create --reuse-data)."""
     from agx_cli import compose_runner
     from agx_cli.agents_cmd import _detect_type_from_compose
     from agx_cli.memory import honcho as memory_honcho

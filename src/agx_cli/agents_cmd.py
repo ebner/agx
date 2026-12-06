@@ -203,6 +203,8 @@ def create(
                 "creating an agent with this name."
             )
 
+        if reuse_data:
+            _refuse_pending_memory(cfg, name, "re-create")
         if _data_dir_exists(cfg, name, agent_type):
             if resumable is None and not reuse_data:
                 if _service_in_compose(cfg, svc):
@@ -664,15 +666,21 @@ def honcho_memory_choice(
             f"an `agx memory` change of {name!r} is unfinished; finish it or "
             f"`agx memory disable {name}` first"
         )
-    if memory_honcho.live_entry(cfg, name) is None:
+    found = memory_honcho.entry_for(memory_honcho.read_registry(cfg), name)
+    if found is None:
         return None
     if purge_memory:
         return "purge"
     if keep_memory or keep_data:
         return "keep"
+    what = (
+        "is connected to Honcho"
+        if found[1].get("status") != "detached"
+        else ("has a disconnected Honcho workspace")
+    )
     if not interactive:
         raise UserError(
-            f"{name!r} is connected to Honcho: pass --purge-memory (delete its Honcho workspace "
+            f"{name!r} {what}: pass --purge-memory (delete its Honcho workspace "
             "with its data) or --keep-memory (keep the workspace; "
             "`agx honcho workspaces purge` deletes it later)"
         )
@@ -740,14 +748,11 @@ def remove(
         )
     if memory_choice not in (None, "purge", "keep"):
         raise UserError(f"unknown memory choice {memory_choice!r}")
-    approved = memory_honcho.live_entry(cfg, name)
+    approved = memory_honcho.entry_for(memory_honcho.read_registry(cfg), name)
     memory_ws = approved[0] if approved and memory_choice else None
-    if (
-        memory_choice == "purge"
-        and memory_honcho.live_entry(cfg, name) is not None
-        and not honcho_cmd_running(cfg)
-    ):
-        raise UserError("Honcho is not running, so the workspace can't be deleted: `agx honcho up`")
+    if memory_choice == "purge" and memory_ws is not None:
+        # check before anything is torn down (the delete itself resumes on retry)
+        memory_honcho.require_serving(cfg)
 
     if not yes and not ui.confirm(
         removal_confirm_message(cfg, name, delete_data=delete_data), default=False
@@ -764,7 +769,7 @@ def remove(
             raise UserError(f"an `agx memory` change of {name!r} is unfinished; finish it first")
         journal = Journal.find_resumable(cfg.paths.host_data_dir, "remove", name)
         if journal is None:
-            now = memory_honcho.live_entry(cfg, name)
+            now = memory_honcho.entry_for(memory_honcho.read_registry(cfg), name)
             if (now[0] if now else None) != memory_ws:
                 # the answer was given for another workspace (or none)
                 raise UserError(f"{name!r}'s Honcho connection changed meanwhile; run remove again")
@@ -1060,13 +1065,6 @@ def _refuse_pending_memory(cfg: AgentsConfig, name: str, action: str) -> None:
             f"an `agx memory` change of {name!r} is unfinished; finish it (run it again) or "
             f"`agx memory disable {name}` before you {action} it"
         )
-
-
-def honcho_cmd_running(cfg: AgentsConfig) -> bool:
-    from agx_cli import honcho_cmd
-
-    state = honcho_cmd.read_state(cfg)
-    return bool(state.get("initialized")) and not state.get("stopped")
 
 
 def _refuse_rename_with_openviking_sidecar(cfg: AgentsConfig, name: str) -> None:
