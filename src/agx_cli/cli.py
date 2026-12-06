@@ -1262,6 +1262,16 @@ def memory_list() -> None:
     default=None,
     help="Target a named Hermes profile (its own HERMES_HOME under profiles/<name>/).",
 )
+@click.option(
+    "--peer-name",
+    default=None,
+    help="Honcho only: the person's peer for turns without a sender (required the first time).",
+)
+@click.option(
+    "--replace",
+    is_flag=True,
+    help="Honcho only: switch an agent that uses another memory backend.",
+)
 def memory_enable(
     plugin: str,
     agent: str,
@@ -1269,11 +1279,17 @@ def memory_enable(
     llm: str,
     image_tag: str | None,
     profile: str | None,
+    peer_name: str | None,
+    replace: bool,
 ) -> None:
     """Enable a memory backend for an agent (optionally a named profile)."""
     opts: dict[str, Any] = {"embedder": embedder, "llm": llm}
     if image_tag is not None:
         opts["image_tag"] = image_tag
+    if peer_name is not None:
+        opts["peer_name"] = peer_name
+    if replace:
+        opts["replace"] = True
     _run(memory_mod.enable, plugin, agent, profile=profile, **opts)
 
 
@@ -1284,9 +1300,14 @@ def memory_enable(
     default=None,
     help="Target a named Hermes profile (its own HERMES_HOME under profiles/<name>/).",
 )
-def memory_disable(agent: str, profile: str | None) -> None:
+@click.option(
+    "--purge",
+    is_flag=True,
+    help="Honcho only: also delete the agent's Honcho workspace (confirmed).",
+)
+def memory_disable(agent: str, profile: str | None, purge: bool) -> None:
     """Disable the currently-enabled memory backend for an agent."""
-    _run(memory_mod.disable, agent, profile=profile)
+    _run(memory_mod.disable, agent, profile=profile, purge=purge)
 
 
 @memory_group.command("status")
@@ -1516,14 +1537,20 @@ def honcho_restore(ctx: click.Context, generation: str, yes_local: bool) -> None
 @click.option("-y", "--yes", "yes_local", is_flag=True, help="Skip confirmation.")
 @click.option("--no-backup", is_flag=True, help="Skip the final verified backup.")
 @click.option("--purge", is_flag=True, help="Also delete the stored secrets (backups stay).")
+@click.option(
+    "--force", is_flag=True, help="Destroy even while agents are still connected to Honcho."
+)
 @click.pass_context
-def honcho_destroy(ctx: click.Context, yes_local: bool, no_backup: bool, purge: bool) -> None:
+def honcho_destroy(
+    ctx: click.Context, yes_local: bool, no_backup: bool, purge: bool, force: bool
+) -> None:
     """Remove the stack and its database (a final backup is taken first)."""
     _run(
         honcho_cmd.destroy,
         yes=yes_local or ctx.obj.get("yes", False),
         no_backup=no_backup,
         purge=purge,
+        force=force,
     )
 
 

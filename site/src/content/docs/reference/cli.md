@@ -602,6 +602,7 @@ Options:
   -y, --yes    Skip confirmation.
   --no-backup  Skip the final verified backup.
   --purge      Also delete the stored secrets (backups stay).
+  --force      Destroy even while agents are still connected to Honcho.
   -h, --help   Show this message and exit.
 ```
 
@@ -819,6 +820,7 @@ Usage: agx memory disable [OPTIONS] AGENT
 
 Options:
   --profile TEXT  Target a named Hermes profile (its own HERMES_HOME under profiles/<name>/).
+  --purge         Honcho only: also delete the agent's Honcho workspace (confirmed).
   -h, --help      Show this message and exit.
 ```
 
@@ -839,6 +841,9 @@ Options:
                                   (openviking).
   --profile TEXT                  Target a named Hermes profile (its own HERMES_HOME under
                                   profiles/<name>/).
+  --peer-name TEXT                Honcho only: the person's peer for turns without a sender
+                                  (required the first time).
+  --replace                       Honcho only: switch an agent that uses another memory backend.
   -h, --help                      Show this message and exit.
 ```
 

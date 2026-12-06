@@ -1119,6 +1119,26 @@ def up_locked(cfg: AgentsConfig, *, lock_held: bool) -> dict[str, Any]:
         return _run_up(cfg, state, journal)
 
 
+def _connected_agents(cfg: AgentsConfig) -> list[str]:
+    from agx_cli.memory import honcho as memory_honcho
+
+    return memory_honcho.connected_agents(cfg)
+
+
+def _refuse_memory_pending(cfg: AgentsConfig) -> None:
+    """A pending `agx memory enable/disable honcho` is half-way through an
+    agent's wiring; restoring or upgrading the server under it would strand it."""
+    from agx_cli.memory import honcho as memory_honcho
+
+    pending = memory_honcho.memory_journals(cfg)
+    if pending:
+        j = pending[0]
+        verb = "enable honcho" if j.op == memory_honcho.ENABLE_OP else "disable"
+        raise UserError(
+            f"an interrupted `agx memory {verb} {j.name}` is pending; run it again first"
+        )
+
+
 def _refuse_pending(cfg: AgentsConfig, *, allow: str | tuple[str, ...] = ()) -> None:
     """After :func:`recover_pending` only ``up`` and ``destroy`` journals can
     remain (both resume); refuse every operation they don't ``allow``."""
@@ -1932,6 +1952,7 @@ def restore(
     with compose.acquire_lock(cfg.paths.host_data_dir):
         recover_pending(cfg)
         _refuse_pending(cfg, allow=UP_OP)  # a restore supersedes an interrupted up
+        _refuse_memory_pending(cfg)
         man, dump = load_generation(cfg, generation)
         state = read_state(cfg)
         _preflight(cfg, state, allow_failed_upgrade=True)
@@ -1950,9 +1971,13 @@ def restore(
         }
         if set(images) != {"app", "db"} or not isinstance(man.get("counts"), dict):
             raise UserError(f"the manifest of {man['gen']} is incomplete")
+        agents = _connected_agents(cfg)
+        rewind = (
+            f" The memories of {', '.join(agents)} go back to that point too." if agents else ""
+        )
         if not yes and not ui.confirm(
             f"Replace Honcho's database with backup {man['gen']} from {man['created_at']}? "
-            "The current database directory is kept (not deleted).",
+            f"The current database directory is kept (not deleted).{rewind}",
         ):
             raise UserError("aborted")
         new_cluster = new_cluster_dir()
@@ -2170,6 +2195,7 @@ def upgrade(
             raise UserError("Honcho is not initialised; run `agx honcho up`")
         _preflight(cfg, state, allow_failed_upgrade=True)
         _refuse_pending(cfg)
+        _refuse_memory_pending(cfg)
         failed = state.get("failed_upgrade")
         old = _validated_images(state)
         if old is None:
@@ -2319,6 +2345,7 @@ def destroy(
     yes: bool = False,
     no_backup: bool = False,
     purge: bool = False,
+    force: bool = False,
     config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH,
 ) -> dict[str, Any]:
     """Remove the stack and its database directories. A verified final backup
@@ -2347,6 +2374,14 @@ def destroy(
                     "--no-backup to delete it without a backup."
                 )
             _check_override(cfg)
+            agents = _connected_agents(cfg)
+            if agents and not force:
+                raise UserError(
+                    f"agents are still connected to Honcho: {', '.join(agents)}. Run `agx memory "
+                    "disable <agent>` for each first, or pass --force (their keys stay valid "
+                    "while honcho/secrets.json stays, so a later `agx honcho up` lets them write "
+                    "again, into empty workspaces)."
+                )
             what = "the Honcho stack and its database directories"
             if no_backup:
                 what += ", WITHOUT a final backup"
@@ -2492,11 +2527,20 @@ def check_snapshot_restore(cfg: AgentsConfig, snapshot: str) -> None:
             "database may be partly migrated, so any snapshot could start Honcho on it. Restore "
             f"Honcho first: `agx honcho restore {failed['generation']}`."
         )
-    busy = [j.op for j in honcho_journals(cfg) if j.op != BACKUP_OP]
+    from agx_cli.memory import honcho as memory_honcho
+
+    busy = [
+        f"agx honcho {j.op.removeprefix('honcho-')}"
+        for j in honcho_journals(cfg)
+        if j.op != BACKUP_OP
+    ] + [
+        f"agx memory {'enable honcho' if j.op == memory_honcho.ENABLE_OP else 'disable'} {j.name}"
+        for j in memory_honcho.memory_journals(cfg)
+    ]
     if busy:
         raise UserError(
-            f"refusing to restore VM snapshot {snapshot!r}: an interrupted "
-            f"`agx honcho {busy[0].removeprefix('honcho-')}` is pending; run it again first."
+            f"refusing to restore VM snapshot {snapshot!r}: an interrupted `{busy[0]}` is "
+            "pending; run it again first."
         )
     rec = (secretfile.read_private_json(_snapshot_record_path(cfg)) or {}).get(snapshot)
     current = {"images": state.get("images"), "cluster": (state.get("cluster") or {}).get("dir")}

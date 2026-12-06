@@ -10,12 +10,13 @@ conversations it is given, derives conclusions about the people in them, consoli
 idle ("dreams") and answers questions about them later. `agx honcho` runs one self-hosted Honcho
 per VM, shared by the agents in it.
 
-This release sets up and operates the server. Connecting agents to it (`agx memory enable
-honcho`) comes in a later release; until then nothing sends Honcho any data.
+`agx memory enable honcho <agent>` connects a Hermes agent to it (see
+[Connect an agent](#connect-an-agent)); until then nothing sends Honcho any data.
 
 ```bash
 agx honcho set-key            # store the LLM provider key (stdin or hidden prompt)
 agx honcho up                 # install and start (first run: database + schema)
+agx memory enable honcho coder --peer-name alice   # connect an agent
 agx honcho status             # containers, versions, schema, backups
 agx honcho backup             # a verified backup generation now
 agx honcho up --upgrade       # move to [honcho].image_tag (or --tag vX.Y.Z)
@@ -95,6 +96,68 @@ whatever an earlier one left unfinished (Ctrl-C, a crash, a power cut):
 - an upgrade interrupted **while migrating** is recorded as failed (see [Upgrading](#upgrading));
 - an interrupted **`up`** or **`destroy`** continues when you run it again. Until then the other
   commands refuse; `restore` and `destroy` may replace an unfinished `up`.
+
+## Connect an agent
+
+```bash
+agx memory enable honcho coder --peer-name alice     # asks first; --yes skips the question
+agx memory status coder
+agx memory disable coder            # back to built-in memory; the workspace stays
+agx memory disable coder --purge    # also delete the agent's workspace in Honcho (asks first)
+```
+
+Each agent gets its own **workspace** (`agx-<12 hex>`), fixed at the first enable and kept when you
+rename the agent. `--peer-name` is the person the agent mainly serves: Honcho files turns without a
+sender (the command line) under that peer. It is required the first time and can't change later,
+because stored memories stay with it. Use a plain name, not a phone number or chat id.
+
+What `enable` does, in this order:
+
+1. Checks that Honcho runs and that nothing else configures Honcho for the agent (an existing
+   `honcho.json` block, `HONCHO_*` variables in its environment, another Honcho plugin).
+2. Creates the workspace and gives it the language instructions ("Always write in English", for
+   conclusions and peer cards).
+3. Installs the Hermes plugin **pinned to one commit** of Plastic Labs' `hermes-plugin-honcho`
+   (v1.3.0). Hermes' own installer would follow its online catalog, which can move to a newer
+   version at any time.
+4. Writes the agent's `honcho.json` with the server address (`http://honcho-api:8000`), the
+   workspace, the peer names and a key for that workspace alone. The key is created inside
+   Honcho and handed straight to the agent; it never reaches the host, agx keeps no copy, and it
+   doesn't appear in any output.
+5. Checks from the agent that the key reads its own workspace, that requests without a key are
+   refused, and that the key is refused by another (throwaway) workspace.
+6. Only then switches `memory.provider` to `honcho`, in one write, and restarts the agent once.
+   Before that switch the agent keeps its old memory and the installed plugin does nothing, so no
+   message ever sees a half-finished setup.
+
+If a step fails before the switch, `enable` puts the agent back as it was; the workspace stays and
+the next `enable` reuses it. An interrupted `enable` or `disable` continues when you run it again.
+An agent that uses another memory backend needs `--replace`; `disable` later returns it to built-in
+memory and prints the command to turn its previous backend back on.
+
+`disable` switches the provider back **first**, then removes agx's settings from `honcho.json`,
+turns the plugin off and restarts the agent. (Hermes reinstalls a selected memory plugin that is
+missing, so the selection never outlives the plugin.)
+
+### What Honcho sees, and who sees what
+
+- Every message of every conversation, with the people's ids, and once the agent's `MEMORY.md`,
+  `USER.md` and `SOUL.md` (for `--peer-name`). Honcho sends them to the LLM and embedding endpoints
+  in `[honcho]` to derive conclusions.
+- **Each person's memory is built only from their own messages**, and the automatic recall the
+  agent gets each turn is about whoever is talking. The plugin (v1.3.0) fixes this behaviour; agx
+  has no setting for it.
+- **It is not a security boundary between people.** The agent's Honcho tools can search and read
+  about anyone in its workspace, and anything that controls the agent (a prompt injection, say)
+  can too. Keep people apart who must not see each other's memories with separate agents.
+- Conclusions appear within about 30 minutes: Honcho collects messages before deriving.
+- While Honcho is down, the agent keeps answering at normal speed, but the turns from that time are
+  not stored afterwards.
+
+### Recall settings
+
+The plugin asks Honcho about the speaker every 2nd turn at reasoning level `medium` (its defaults;
+agx doesn't change them). With these defaults the cost estimate below rises to roughly $0.60 a month.
 
 ## Choosing models
 
@@ -229,6 +292,11 @@ message names the pre-upgrade generation. Then either
 - **`agx vm destroy`** leaves Honcho's data, secrets and backups on the host; `agx honcho up`
   after `agx vm init` brings the stack back.
 - **`agx vm migrate-data`** refuses while Honcho is installed.
+- **`agx honcho destroy`** refuses while agents are connected (`agx memory disable <agent>` first, or
+  `--force`). A destroy that keeps `honcho/secrets.json` does not revoke the agents' keys: after a
+  later `agx honcho up` they work again, against empty workspaces.
+- **`agx honcho restore`** names the connected agents in its question: their memories go back to the
+  backup too.
 
 ## Removing it
 
@@ -243,6 +311,10 @@ An interrupted `destroy` continues, with its original options, when you run it a
 
 - Authentication is always on; agx generates the signing secret and never regenerates it for an
   existing database (that would lock agx out of its own database).
+- Each agent's key reaches only its own workspace, and only the agent holds it. There is no way to
+  revoke a single key: keys stay valid as long as the signing secret in `honcho/secrets.json`
+  stays. Copies of an agent's `honcho.json` (in `agx export` archives, `.upgrades/`, host backups)
+  carry its key.
 - Endpoint URLs (`llm_base_url`, `[honcho.embedding].base_url`) may not carry credentials or a query
   string: they appear in the state file, backup manifests and `status --json`. Keys go through
   `agx honcho set-key`. Log output and error messages are scrubbed of database passwords and keys.

@@ -40,11 +40,10 @@ Common invariants
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any, Protocol
 
-from agx_cli import compose, hermes_config, ui
+from agx_cli import compose, hermes_config, secretfile, ui
 from agx_cli import config as cfg_mod
 from agx_cli.agents_cmd import _detect_type_from_compose
 from agx_cli.config import AgentsConfig
@@ -86,27 +85,44 @@ def state_path(cfg: AgentsConfig, agent_name: str, profile: str | None = None) -
 def read_state(
     cfg: AgentsConfig, agent_name: str, profile: str | None = None
 ) -> dict[str, Any] | None:
-    p = state_path(cfg, agent_name, profile)
-    if not p.exists():
-        return None
-    try:
-        data: dict[str, Any] = json.loads(p.read_text(encoding="utf-8"))
-        return data
-    except (OSError, json.JSONDecodeError):
-        return None
+    """The agent's record, or None. A corrupt record raises (fail closed):
+    treating it as "nothing enabled" would let a second backend be enabled
+    on top of the first, or a new Honcho workspace be minted."""
+    return secretfile.read_private_json(state_path(cfg, agent_name, profile))
 
 
 def write_state(
     cfg: AgentsConfig, agent_name: str, payload: dict[str, Any], profile: str | None = None
 ) -> None:
-    p = state_path(cfg, agent_name, profile)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    """Atomic (temp + fsync + rename): a crash leaves the old or the new record."""
+    secretfile.write_private_json(state_path(cfg, agent_name, profile), payload)
 
 
 def clear_state(cfg: AgentsConfig, agent_name: str, profile: str | None = None) -> None:
     p = state_path(cfg, agent_name, profile)
     p.unlink(missing_ok=True)
+
+
+def _honcho_owner(cfg: AgentsConfig, agent_name: str) -> str | None:
+    """'honcho' when the agent is connected to Honcho or an enable/disable of
+    it is pending (the registry and journals know even when the per-agent
+    record doesn't yet)."""
+    from agx_cli.memory import honcho
+
+    found = honcho.entry_for(honcho.read_registry(cfg), agent_name)
+    if (found and found[1].get("status") in ("pending", "enabled")) or honcho.memory_journals(
+        cfg, agent_name
+    ):
+        return "honcho"
+    return None
+
+
+def _refuse_if_honcho_owns(cfg: AgentsConfig, agent_name: str, plugin_name: str) -> None:
+    if plugin_name != "honcho" and _honcho_owner(cfg, agent_name):
+        raise UserError(
+            f"{agent_name!r} is connected to Honcho (or a change is pending); "
+            f"`agx memory disable {agent_name}` first"
+        )
 
 
 def _require_hermes(cfg: AgentsConfig, agent_name: str) -> None:
@@ -128,12 +144,13 @@ def _load_plugins() -> dict[str, Any]:
     """Import plugin modules lazily to keep the package import cost flat
     and to let plugins fail-import without breaking the whole CLI.
     """
-    from agx_cli.memory import holographic, mem0, openviking
+    from agx_cli.memory import holographic, honcho, mem0, openviking
 
     return {
         holographic.NAME: holographic,
         mem0.NAME: mem0,
         openviking.NAME: openviking,
+        honcho.NAME: honcho,
     }
 
 
@@ -171,7 +188,16 @@ def enable(
     _require_hermes(cfg, agent_name)
     profile = hermes_config.normalize_profile(profile)
     plugin = _get_plugin(plugin_name)
+    honcho_only = {k for k in ("peer_name", "replace") if opts.get(k)}
+    if plugin_name != "honcho" and honcho_only:
+        raise UserError(
+            f"{', '.join('--' + k.replace('_', '-') for k in honcho_only)}: Honcho only"
+        )
+    if hasattr(plugin, "prepare"):  # consent and validation, never inside the lock
+        opts.update(plugin.prepare(cfg, agent_name, profile, **opts))
+    opts.pop("yes", None)
     with compose.acquire_lock(cfg.paths.host_data_dir):
+        _refuse_if_honcho_owns(cfg, agent_name, plugin_name)
         result: dict[str, Any] = plugin.enable(cfg, agent_name, profile=profile, **opts)
     ui.emit(
         {"plugin": plugin_name, "agent": agent_name, "profile": profile, **result},
@@ -185,18 +211,33 @@ def disable(
     agent_name: str,
     *,
     profile: str | None = None,
+    purge: bool = False,
     config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH,
 ) -> None:
     cfg = cfg_mod.load(config_path)
     _require_hermes(cfg, agent_name)
     profile = hermes_config.normalize_profile(profile)
-    state = read_state(cfg, agent_name, profile)
-    if state is None:
-        target = agent_name if profile is None else f"{agent_name} (profile {profile!r})"
-        raise UserError(f"no memory backend enabled for {target}; nothing to disable")
-    plugin = _get_plugin(state["plugin"])
     with compose.acquire_lock(cfg.paths.host_data_dir):
-        plugin.disable(cfg, agent_name, profile=profile)
+        # resolved under the lock: another command may have changed the slot
+        state = read_state(cfg, agent_name, profile)
+        plugin_name = _honcho_owner(cfg, agent_name) or (state or {}).get("plugin")
+        if plugin_name is None:
+            target = agent_name if profile is None else f"{agent_name} (profile {profile!r})"
+            raise UserError(f"no memory backend enabled for {target}; nothing to disable")
+        if purge and plugin_name != "honcho":
+            raise UserError("--purge applies to Honcho only")
+        state = {"plugin": plugin_name}
+        plugin = _get_plugin(plugin_name)
+        if plugin_name == "honcho":
+            if purge and not ui.confirm(
+                f"Delete {agent_name!r}'s Honcho workspace and everything Honcho knows from it? "
+                "Backups in backups/honcho/ keep it.",
+                default=False,
+            ):
+                raise UserError("aborted")
+            plugin.disable(cfg, agent_name, profile=profile, purge=purge)
+        else:
+            plugin.disable(cfg, agent_name, profile=profile)
     ui.emit(
         {"plugin": state["plugin"], "agent": agent_name, "profile": profile, "status": "disabled"},
         human=f"memory[{state['plugin']}] disabled for {agent_name!r}"

@@ -18,12 +18,12 @@ Everything agx manages lives under one host directory, the data dir (`<data-dir>
 | `<data-dir>/<name>/.env` | Per-agent secrets (API keys for skills). Managed via `agx secret …`. Wired into the container via compose `env_file:`. |
 | `<data-dir>/.firecrawl-state.json` | Captured image digests for the self-hosted Firecrawl stack (managed by `agx firecrawl …`). |
 | `<data-dir>/firecrawl/postgres/` | Postgres data for self-hosted Firecrawl. Bind-mounted, duplicity-friendly. |
-| `<data-dir>/honcho/` | The Honcho memory server (`agx honcho …`): `secrets.json` (signing secret, database password, provider key; 0600 — keep it in the host backup), generated config/env files, and `postgres/<cluster>/` (the live database; tagged `CACHEDIR.TAG` because a file copy of a running database isn't consistent). |
+| `<data-dir>/honcho/` | The Honcho memory server (`agx honcho …`): `secrets.json` (signing secret, database password, provider key; 0600 — keep it in the host backup), generated config/env files, and `postgres/<cluster>/` (the live database; tagged `CACHEDIR.TAG` because a file copy of a running database isn't consistent), and `tokenizer/` (cached tokenizer files, rebuildable). A connected agent's own settings and key are in its `.data/honcho.json`. |
 | `<data-dir>/.honcho-state.json`, `<data-dir>/.honcho-snapshots.json` | Honcho's image pins, database identity and embedding model; the Honcho versions each VM snapshot carries. |
 | `<data-dir>/backups/honcho/` | Verified Honcho backup generations (dump + manifest, 0600). Never deleted by agx except routine ones beyond `[honcho].keep_backups`. |
 | `<data-dir>/<name>/.openviking/` | OpenViking sidecar's per-agent data (when `agx memory enable openviking <name>`). |
 | `<data-dir>/.codex/` | Toolkit-scoped Codex auth (separate from your personal `~/.codex/`). |
-| `<data-dir>/.memory-state/` | Per-agent record of which memory backend the toolkit enabled. |
+| `<data-dir>/.memory-state/` | Per-agent record of which memory backend the toolkit enabled; `.honcho/registry.json` maps agents to their Honcho workspaces (no keys). |
 | `<data-dir>/models/` | Local model weights for `agx inference` / `agx model` (Ollama blobs, llama.cpp GGUFs). |
 | `<data-dir>/backups/` | Output of `agx export`. Host backup (e.g. duplicity) picks this up. Pruned to the newest `keep_last` archives per agent. |
 | `~/.config/agx/config.toml` | CLI config — VM name, sizes, pinned image tags, captured VM runtime fields. |

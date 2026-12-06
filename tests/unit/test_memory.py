@@ -92,10 +92,10 @@ def with_personal_openclaw(
 # ---------- registry / dispatch ----------
 
 
-def test_list_plugins_returns_known_three() -> None:
+def test_list_plugins_returns_known_four() -> None:
     rows = memory.list_plugins()
     names = {r["name"] for r in rows}
-    assert names == {"holographic", "mem0", "openviking"}
+    assert names == {"holographic", "mem0", "openviking", "honcho"}
 
 
 def test_unknown_plugin_raises_user_error(with_coder: Path) -> None:

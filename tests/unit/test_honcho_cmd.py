@@ -1642,3 +1642,61 @@ def test_doctor_warns_when_the_api_is_not_on_the_agents_network(
 def test_redact_hides_jwts() -> None:
     jwt = "eyJhbGciOiJIUzI1NiJ9.eyJ3Ijoid3MifQ.c2lnbmF0dXJl"
     assert "eyJ3Ijoid3MifQ" not in honcho_cmd.redact(f"bearer {jwt} rejected")
+
+
+# ---------------------------------------------------------------- guards for connected agents
+
+
+def _connect(cfg: AgentsConfig, agent: str = "coder", status: str = "enabled") -> str:
+    from agx_cli.memory import honcho as mh
+
+    ws = "agx-0123456789ab"
+    mh._set_entry(cfg, ws, agent=agent, ai_peer=agent, peer_name="alice", status=status)
+    return ws
+
+
+def test_destroy_refuses_while_agents_are_connected(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    _connect(cfg)
+    with pytest.raises(UserError, match="still connected to Honcho: coder"):
+        honcho_cmd.destroy(yes=True, no_backup=True, config_path=config_path)
+    assert honcho_cmd.postgres_dir(cfg).exists()
+    honcho_cmd.destroy(yes=True, no_backup=True, force=True, config_path=config_path)
+    assert not honcho_cmd.postgres_dir(cfg).exists()
+
+
+def test_restore_and_upgrade_wait_for_a_pending_memory_change(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    from agx_cli.memory import honcho as mh
+
+    _key(config_path)
+    _up(config_path)
+    gen = honcho_cmd.backup(config_path=config_path, emit=False)["generation"]
+    _journal(cfg, mh.ENABLE_OP, mh.ENABLE_PHASES)
+    with pytest.raises(UserError, match="agx memory enable honcho agents"):
+        honcho_cmd.restore(generation=gen, yes=True, config_path=config_path)
+    with pytest.raises(UserError, match="agx memory enable honcho"):
+        honcho_cmd.upgrade(tag="v3.9.0", config_path=config_path)
+    honcho_cmd.record_snapshot(cfg, "s1")
+    with pytest.raises(UserError, match="agx memory enable honcho"):
+        honcho_cmd.check_snapshot_restore(cfg, "s1")
+
+
+def test_restore_prompt_names_connected_agents(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agx_cli import ui
+
+    _key(config_path)
+    _up(config_path)
+    gen = honcho_cmd.backup(config_path=config_path, emit=False)["generation"]
+    _connect(cfg)
+    prompts: list[str] = []
+    monkeypatch.setattr(ui, "confirm", lambda p, default=False: prompts.append(p) or False)
+    with pytest.raises(UserError, match="aborted"):
+        honcho_cmd.restore(generation=gen, config_path=config_path)
+    assert "memories of coder go back" in prompts[0]

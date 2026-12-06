@@ -1,14 +1,15 @@
 ---
 title: "Memory backends"
-description: "The three managed memory backends for Hermes agents and the external Ollama endpoint they use."
+description: "The managed memory backends for Hermes agents, including Honcho, and the external Ollama endpoint some of them use."
 sidebar:
   order: 10
 ---
 
-Hermes agents start with built-in memory. The toolkit ships three managed alternatives:
+Hermes agents start with built-in memory. The toolkit ships four managed alternatives:
 
 | Plugin       | What it needs                                            |
 |--------------|----------------------------------------------------------|
+| `honcho`     | The Honcho memory server (`agx honcho up`); per-person memory across conversations. See [Honcho memory server](/agx/how-to/honcho/#connect-an-agent) |
 | `holographic`| Nothing — works with Codex auth alone, fully local; installed from the Hermes plugin catalog on v0.22.0+ |
 | `mem0`       | Ollama (preferred) or `OPENAI_API_KEY`; Hermes < v0.22.0 only |
 | `openviking` | Ollama (sibling docker service from Volcengine); Hermes < v0.22.0 only |
@@ -16,6 +17,7 @@ Hermes agents start with built-in memory. The toolkit ships three managed altern
 ```bash
 agx memory list                            # plugins + tier + summary
 agx memory enable holographic coder        # zero-dep, in-process
+agx memory enable honcho coder --peer-name alice   # the Honcho memory server
 agx ollama configure --url http://192.168.1.50:11434  # point at an existing Ollama (not localhost)
 agx memory enable openviking coder         # sibling service (Hermes < v0.22.0 only)
 agx memory status coder
