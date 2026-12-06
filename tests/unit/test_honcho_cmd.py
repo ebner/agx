@@ -1778,3 +1778,37 @@ def test_upgrade_of_a_deployment_without_tokenizer_cache(
 def test_auth_verdict_workspace_key_controls(out: str, problem: str | None) -> None:
     got = honcho_cmd.auth_verdict(out)
     assert (got is None) if problem is None else (problem in (got or ""))
+
+
+def test_recovery_of_a_committed_upgrade_says_so(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agx_cli import ui
+
+    _key(config_path)
+    _up(config_path)
+    state = honcho_cmd.read_state(cfg)
+    _journal(
+        cfg,
+        honcho_cmd.UPGRADE_OP,
+        ["quiesced", "backed_up", "migrating", "committed"],
+        new_images=state["images"],  # committed: the new pins are already recorded
+    )
+    warnings: list[str] = []
+    monkeypatch.setattr(ui, "warn", warnings.append)
+    honcho_cmd.backup(config_path=config_path, emit=False)
+    assert any("had committed" in w for w in warnings)
+
+
+def test_destroy_force_survives_a_corrupt_registry(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    from agx_cli.memory import honcho as mh
+
+    _key(config_path)
+    _up(config_path)
+    mh.registry_path(cfg).parent.mkdir(parents=True, exist_ok=True)
+    mh.registry_path(cfg).write_text("{oops")
+    with pytest.raises(UserError, match="not valid JSON"):
+        honcho_cmd.destroy(yes=True, no_backup=True, config_path=config_path)
+    honcho_cmd.destroy(yes=True, no_backup=True, force=True, config_path=config_path)

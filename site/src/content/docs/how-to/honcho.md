@@ -131,7 +131,15 @@ What `enable` does, in this order:
    message ever sees a half-finished setup.
 
 If a step fails before the switch, `enable` puts the agent back as it was; the workspace stays and
-the next `enable` reuses it. An interrupted `enable` or `disable` continues when you run it again.
+the next `enable` reuses it. An interrupted `enable` or `disable` continues when you run it again
+(`disable` with the same `--purge` choice). An `enable` that can't finish, for example because
+Honcho itself is down, is abandoned by `agx memory disable <agent>`, which doesn't need Honcho.
+`agx memory disable <agent> --purge` also deletes the workspace of an agent that is already
+disconnected.
+
+While an agent is connected, `agx rename` and `agx remove` refuse it: disable first. Its workspace
+is identified by the agent's name, and moving or dropping the agent without it would strand its
+memories.
 An agent that uses another memory backend needs `--replace`; `disable` later returns it to built-in
 memory and prints the command to turn its previous backend back on.
 

@@ -654,6 +654,7 @@ def remove(
     if delete_data:
         _refuse_if_host_view(cfg, name, f"remove {name!r}'s data")
     _refuse_if_user_override(cfg, name, svc, "remove")
+    _refuse_with_honcho(cfg, name, "remove")
 
     if not yes and not ui.confirm(
         removal_confirm_message(cfg, name, delete_data=delete_data), default=False
@@ -666,6 +667,7 @@ def remove(
         if delete_data:
             _refuse_if_host_view(cfg, name, f"remove {name!r}'s data")
         _refuse_if_user_override(cfg, name, svc, "remove")  # re-check under the lock
+        _refuse_with_honcho(cfg, name, "remove")
         journal = Journal.find_resumable(cfg.paths.host_data_dir, "remove", name) or Journal.begin(
             cfg.paths.host_data_dir, "remove", name, REMOVE_PHASES, meta={"agent_type": agent_type}
         )
@@ -753,6 +755,7 @@ def rename(
     if _detect_type_from_compose(cfg, new_name) is not None:
         raise UserError(f"agent {new_name!r} already exists")
     _refuse_rename_with_openviking_sidecar(cfg, old_name)
+    _refuse_with_honcho(cfg, old_name, "rename")
     _refuse_rename_with_mounts(cfg, old_name)
 
     if not yes and not ui.confirm(
@@ -906,6 +909,23 @@ def _refuse_rename_with_mounts(cfg: AgentsConfig, name: str) -> None:
             f"{name!r} has `agx mount` entries ({paths}), whose VM-side paths include the "
             f"agent's name. Run `agx mount remove {name} --container <path>` for each, "
             f"rename, then add them again under the new name."
+        )
+
+
+def _refuse_with_honcho(cfg: AgentsConfig, name: str, action: str) -> None:
+    """Refuse while the agent is connected to Honcho or a memory change is
+    pending: its workspace mapping is keyed by the agent's name, and moving
+    or dropping it without the mapping strands the agent's memories (the
+    proper hand-over comes with Honcho's lifecycle support)."""
+    from agx_cli.memory import honcho as memory_honcho
+
+    found = memory_honcho.entry_for(memory_honcho.read_registry(cfg), name)
+    if (found and found[1].get("status") in ("pending", "enabled")) or (
+        memory_honcho.memory_journals(cfg, name)
+    ):
+        raise UserError(
+            f"{name!r} is connected to Honcho; `agx memory disable {name}` first "
+            f"(agx can't {action} a connected agent yet)"
         )
 
 

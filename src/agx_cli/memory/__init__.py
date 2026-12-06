@@ -217,14 +217,25 @@ def disable(
     cfg = cfg_mod.load(config_path)
     _require_hermes(cfg, agent_name)
     profile = hermes_config.normalize_profile(profile)
+    if purge and not ui.confirm(  # never inside the lock
+        f"Delete {agent_name!r}'s Honcho workspace and everything Honcho knows from it? "
+        "Backups in backups/honcho/ keep it.",
+        default=False,
+    ):
+        raise UserError("aborted")
     with compose.acquire_lock(cfg.paths.host_data_dir):
         # resolved under the lock: another command may have changed the slot
         state = read_state(cfg, agent_name, profile)
         plugin_name = _honcho_owner(cfg, agent_name) or (state or {}).get("plugin")
         if plugin_name is None and profile is None:
-            # selected by hand (no agx record): Honcho is still disabled the safe way
+            from agx_cli.memory import honcho as memory_honcho
+
+            # selected by hand (no agx record), or a detached workspace to purge:
+            # Honcho is still disabled the safe way
             live = (hermes_config.read_doc(cfg, agent_name).get("memory") or {}).get("provider")
-            plugin_name = "honcho" if live == "honcho" else None
+            detached = memory_honcho.entry_for(memory_honcho.read_registry(cfg), agent_name)
+            if live == "honcho" or (purge and detached):
+                plugin_name = "honcho"
         if plugin_name is None:
             target = agent_name if profile is None else f"{agent_name} (profile {profile!r})"
             raise UserError(f"no memory backend enabled for {target}; nothing to disable")
@@ -233,12 +244,6 @@ def disable(
         state = {"plugin": plugin_name}
         plugin = _get_plugin(plugin_name)
         if plugin_name == "honcho":
-            if purge and not ui.confirm(
-                f"Delete {agent_name!r}'s Honcho workspace and everything Honcho knows from it? "
-                "Backups in backups/honcho/ keep it.",
-                default=False,
-            ):
-                raise UserError("aborted")
             plugin.disable(cfg, agent_name, profile=profile, purge=purge)
         else:
             plugin.disable(cfg, agent_name, profile=profile)

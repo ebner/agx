@@ -32,6 +32,7 @@ import json
 import re
 import secrets as secrets_mod
 import shlex
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -61,6 +62,8 @@ DISABLE_OP: Final = "memory-honcho-disable"
 ENABLE_PHASES: Final = ["reserved", "workspace", "installed", "configured", "verified", "selected"]
 DISABLE_PHASES: Final = ["deselected", "unconfigured", "restarted", "purged"]
 
+_STATUS_RETRY_S: Final = 3.0
+_STATUS_WAIT_S: Final = 90.0
 _STATUSES: Final = ("pending", "enabled", "detached", "tombstoned", "purge-pending", "purged")
 _PEER_RE: Final = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 _WS_RE: Final = re.compile(r"^agx-[0-9a-f]{12}$")
@@ -270,9 +273,13 @@ print("AGX_INSPECT:" + json.dumps(out))
 HONCHO_JSON_WRITER: Final = r"""
 import json, os, sys
 P = json.loads(sys.argv[1])
-path, bk = "/opt/data/honcho.json", "/opt/data/.agx-honcho-before.json"
+home = P.get("home", "/opt/data")
+path, bk = home + "/honcho.json", home + "/.agx-honcho-before.json"
+import glob, secrets
+for stale in glob.glob(home + "/honcho.json.agx.*"):  # a killed write; may hold a key
+    os.unlink(stale)
 def write(p, data):
-    tmp = "%s.agx.%d" % (p, os.getpid())
+    tmp = "%s.agx.%s" % (p, secrets.token_hex(8))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.write(fd, (json.dumps(data, indent=2) + "\n").encode())
@@ -330,7 +337,7 @@ print("AGX_HJ:" + json.dumps({"ok": True}))
 AGENT_VERIFY: Final = r"""
 import json, sys, urllib.request, urllib.error
 P = json.loads(sys.argv[1])
-b = json.load(open("/opt/data/honcho.json"))["hosts"]["hermes"]
+b = json.load(open(P.get("home", "/opt/data") + "/honcho.json"))["hosts"]["hermes"]
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
         return None  # never carry the key to another location
@@ -490,7 +497,11 @@ def _api_workspace(
     if out.get("error") or out.get("status") != 200 or not out.get("uid"):
         raise RuntimeFailure(f"setting up the Honcho workspace failed ({out})")
     conf = out.get("configuration") or {}
-    if conf.get("custom_instructions") != LANGUAGE_INSTRUCTIONS:
+    card = conf.get("peer_card") or {}
+    if (
+        conf.get("custom_instructions") != LANGUAGE_INSTRUCTIONS
+        or card.get("custom_instructions") != CARD_INSTRUCTIONS
+    ):
         raise RuntimeFailure("Honcho did not store the workspace instructions")
     return dict(out)
 
@@ -655,7 +666,10 @@ def _preflight(
             f"{agent!r} uses the memory backend {provider!r}; pass --replace to switch it to Honcho "
             f"(`agx memory disable {agent}` later returns to built-in memory, not to {provider!r})"
         )
-    if journal is None and provider == "openviking":
+    from agx_cli import memory as memory_mod
+
+    record = (memory_mod.read_state(cfg, agent) or {}).get("plugin")
+    if journal is None and "openviking" in (provider, record):
         raise UserError("openviking runs as its own service; `agx memory disable` it first")
     if journal is None and provider == "honcho" and not (found and found[1]["status"] == "enabled"):
         raise UserError(
@@ -732,6 +746,8 @@ def enable(
             journal.meta["workspace"] = ws
             journal.advance("reserved")
         ws = str(journal.meta["workspace"])
+        if not _WS_RE.fullmatch(ws):
+            raise UserError(f"the enable journal names an invalid workspace id {ws!r}")
         entry = read_registry(cfg)["workspaces"][ws]
 
         ui.progress(f"honcho: setting up workspace {ws} ...")
@@ -927,9 +943,14 @@ def _restart_and_check(cfg: AgentsConfig, agent: str, *, expect: str | None) -> 
     res = compose_runner.restart(cfg, svc)
     if res.returncode != 0:
         raise RuntimeFailure(f"restarting {svc} failed; run the command again to finish")
-    res = _agent(cfg, agent, "sh", "-c", "hermes memory status </dev/null 2>&1")
-    out = res.stdout or ""
-    m = re.search(r"Provider:\s+(\S+)", out)
+    deadline = time.monotonic() + _STATUS_WAIT_S
+    while True:  # the container's s6 startup takes a moment after `restart`
+        res = _agent(cfg, agent, "sh", "-c", "hermes memory status </dev/null 2>&1")
+        out = res.stdout or ""
+        m = re.search(r"Provider:\s+(\S+)", out)
+        if (res.returncode == 0 and m) or time.monotonic() >= deadline:
+            break
+        time.sleep(_STATUS_RETRY_S)
     if res.returncode != 0 or not m:
         raise RuntimeFailure(
             f"`hermes memory status` did not answer in {agent!r} after the restart; run the "
@@ -959,10 +980,19 @@ def disable(
     if profile is not None:
         raise UserError("agx memory disable for Honcho supports the default profile only")
     pending = memory_journals(cfg, agent)
-    if any(j.op == ENABLE_OP for j in pending):
-        raise UserError(
-            f"an interrupted `agx memory enable honcho {agent}` is pending; run it again first"
-        )
+    stuck = next((j for j in pending if j.op == ENABLE_OP), None)
+    if stuck is not None:
+        # disable needs no running Honcho, so it is the way out of an enable
+        # that can't finish (e.g. Honcho itself needs a restore first)
+        ui.warn(f"honcho: abandoning the interrupted enable of {agent!r} and disabling instead")
+        try:
+            _cleanup_probe(cfg, stuck)
+        except Exception as e:
+            ui.warn(f"honcho: its probe workspace was not deleted ({e})")
+        stuck_ws = stuck.meta.get("workspace")
+        stuck.complete()
+        if stuck_ws and not purge:
+            _set_entry(cfg, str(stuck_ws), status="detached")
     journal = next((j for j in pending if j.op == DISABLE_OP), None)
     if journal is not None and bool(journal.meta.get("purge")) != purge:
         raise UserError(
@@ -978,6 +1008,12 @@ def disable(
     if found:
         _check_deployment(cfg, found[1])
     ws = found[0] if found else None
+    if ws is None:
+        from agx_cli import memory as memory_mod
+
+        rec = memory_mod.read_state(cfg, agent) or {}
+        if rec.get("plugin") == NAME and _WS_RE.fullmatch(str(rec.get("workspace") or "")):
+            ws = str(rec["workspace"])
     if journal is None:
         journal = Journal.begin(
             cfg.paths.host_data_dir,

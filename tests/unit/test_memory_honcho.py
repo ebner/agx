@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -230,6 +231,7 @@ def _assume_yes(monkeypatch: pytest.MonkeyPatch) -> None:
     from agx_cli import ui
 
     monkeypatch.setattr(ui, "is_yes", lambda: True)
+    monkeypatch.setattr(mh, "_STATUS_WAIT_S", 0.0)
 
 
 def _enable(config_path: Path, **opts: Any) -> dict[str, Any]:
@@ -598,3 +600,211 @@ def test_probe_name_that_already_exists_is_not_deleted(
     with pytest.raises(RuntimeFailure, match="fresh probe workspace"):
         _enable(config_path, peer_name="alice")
     assert fake.workspaces["agx-probe-aaaaaaaaaaaa"] == "uid-foreign"
+
+
+# ---------------------------------------------------------------- Plan-agent review fixes
+
+
+def test_rename_and_remove_refused_while_connected(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    from agx_cli import agents_cmd
+
+    _enable(config_path, peer_name="alice")
+    with pytest.raises(UserError, match="connected to Honcho"):
+        agents_cmd._refuse_with_honcho(cfg, AGENT, "rename")
+    _disable(config_path)
+    agents_cmd._refuse_with_honcho(cfg, AGENT, "rename")  # detached: fine
+
+
+def test_disable_is_the_way_out_of_a_stuck_enable(
+    cfg: AgentsConfig, config_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Honcho is down (enable can't finish); disable needs no Honcho."""
+    ws = "agx-0123456789ab"
+    fake.workspaces[ws] = "uid-1"
+    fake.block = {"schemaVersion": 2, "workspace": ws, "baseUrl": mh.BASE_URL}
+    fake.plugin_sha, fake.plugin_enabled, fake.provider = mh.PLUGIN_SHA, True, "honcho"
+    mh._set_entry(
+        cfg, ws, agent=AGENT, ai_peer=AGENT, peer_name="alice", status="pending", uid="uid-1"
+    )
+    _journal(
+        cfg,
+        mh.ENABLE_OP,
+        mh.ENABLE_PHASES,
+        ["reserved", "workspace", "installed", "configured", "verified", "selected"],
+        peer_name="alice",
+        workspace=ws,
+    )
+
+    def down(cfg: AgentsConfig, script: str) -> MpResult:
+        raise AssertionError("disable must not need Honcho")
+
+    monkeypatch.setattr(mh, "_api", down)
+    _disable(config_path)
+    assert fake.provider is None and fake.block is None and not fake.plugin_enabled
+    assert mh.memory_journals(cfg) == []
+    assert mh.read_registry(cfg)["workspaces"][ws]["status"] == "detached"
+
+
+def test_a_detached_workspace_can_be_purged(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    ws = _enable(config_path, peer_name="alice")["workspace"]
+    _disable(config_path)
+    _disable(config_path, purge=True)
+    assert ws not in fake.workspaces
+    assert mh.read_registry(cfg)["workspaces"][ws]["status"] == "purged"
+
+
+# ---------------------------------------------------------------- the in-container scripts, run for real
+
+
+def _run_writer(home: Path, mode: str, key: str = "", **p: Any) -> dict[str, Any]:
+    import subprocess
+    import sys
+
+    params = {
+        "mode": mode,
+        "home": str(home),
+        "workspace": "agx-0123456789ab",
+        "base_url": mh.BASE_URL,
+        "ai_peer": AGENT,
+        "peer_name": "alice",
+        **p,
+    }
+    res = subprocess.run(
+        [sys.executable, "-I", "-c", mh.HONCHO_JSON_WRITER, json.dumps(params)],
+        input=key + "\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "eyJ" not in res.stdout + res.stderr  # never echoes the key
+    return json.loads(res.stdout.split("AGX_HJ:", 1)[1])
+
+
+KEY = "eyJhbGciOiJIUzI1NiJ9.eyJ3IjoiYWd4In0.c2ln"
+
+
+def test_writer_writes_restores_and_replays_safely(tmp_path: Path) -> None:
+    import stat
+
+    hj = tmp_path / "honcho.json"
+    user = {"hosts": {"hermes": {"workspace": "theirs"}, "other": {"x": 1}}, "logging": True}
+    # restore never touches a block agx didn't write
+    hj.write_text(json.dumps(user))
+    assert _run_writer(tmp_path, "restore") == {"ok": True}
+    assert json.loads(hj.read_text()) == user
+    # fresh file: written 0600 with a before-image
+    hj.unlink()
+    (tmp_path / "honcho.json.agx.deadbeef").write_text("stale with key")
+    assert _run_writer(tmp_path, "write", KEY) == {"ok": True}
+    assert not (tmp_path / "honcho.json.agx.deadbeef").exists()  # stale temp swept
+    d = json.loads(hj.read_text())
+    assert d["hosts"]["hermes"]["apiKey"] == KEY and d["hosts"]["hermes"]["schemaVersion"] == 2
+    assert stat.S_IMODE(hj.stat().st_mode) == 0o600
+    # restore drops agx's block; a replay of restore is a no-op
+    assert _run_writer(tmp_path, "restore") == {"ok": True}
+    assert json.loads(hj.read_text())["hosts"] == {}
+    assert _run_writer(tmp_path, "restore") == {"ok": True}
+    # an existing user file keeps every other key; restore brings its block back
+    hj.write_text(json.dumps({"hosts": {"other": {"x": 1}}, "logging": True}))
+    assert _run_writer(tmp_path, "write", KEY) == {"ok": True}
+    d = json.loads(hj.read_text())
+    assert d["logging"] is True and d["hosts"]["other"] == {"x": 1}
+    assert _run_writer(tmp_path, "restore") == {"ok": True}
+    assert json.loads(hj.read_text()) == {"hosts": {"other": {"x": 1}}, "logging": True}
+
+
+@pytest.mark.parametrize("key", ["", "not-a-jwt", "eyJonly.two"])
+def test_writer_refuses_anything_but_a_jwt(tmp_path: Path, key: str) -> None:
+    assert _run_writer(tmp_path, "write", key) == {"error": "no key"}
+    assert not (tmp_path / "honcho.json").exists()
+
+
+def test_writer_refuses_malformed_json(tmp_path: Path) -> None:
+    (tmp_path / "honcho.json").write_text("{oops")
+    assert _run_writer(tmp_path, "write", KEY) == {"error": "malformed"}
+    assert (tmp_path / "honcho.json").read_text() == "{oops"
+
+
+def test_verifier_never_follows_a_redirect_with_the_key(tmp_path: Path) -> None:
+    """A redirecting server must not receive (or forward) the bearer token."""
+    import http.server
+    import subprocess
+    import sys
+    import threading
+
+    seen: list[str | None] = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+
+        do_POST = do_GET
+
+        def log_message(self, *a: Any) -> None:
+            pass
+
+    target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+
+    class Redirector(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_port}/x")
+            self.end_headers()
+
+        def log_message(self, *a: Any) -> None:
+            pass
+
+    redirector = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
+    for srv in (target, redirector):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        block = {
+            "baseUrl": f"http://127.0.0.1:{redirector.server_port}",
+            "workspace": "agx-0123456789ab",
+            "apiKey": KEY,
+            "schemaVersion": 2,
+        }
+        (tmp_path / "honcho.json").write_text(json.dumps({"hosts": {"hermes": block}}))
+        res = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                mh.AGENT_VERIFY,
+                json.dumps({"probe": "agx-probe-000000000000", "home": str(tmp_path)}),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={"NO_PROXY": "*"},
+        )
+        out = json.loads(res.stdout.split("AGX_VERIFY:", 1)[1])
+        assert (
+            out["own"] == 302 and seen == []
+        )  # answered by the redirect itself, nothing forwarded
+        assert KEY not in res.stdout
+    finally:
+        target.shutdown()
+        redirector.shutdown()
+
+
+def test_key_pipeline_is_valid_bash(cfg: AgentsConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from agx_cli import mp as mp_mod
+
+    scripts: list[str] = []
+    monkeypatch.setattr(mp_mod, "exec_bash", lambda vm, script, **k: scripts.append(script) or _r())
+    monkeypatch.setattr(
+        mh.compose_runner, "_base_argv", lambda cfg: ["docker", "compose", "-f", "/x/c.yml"]
+    )
+    mh._pipe_key(cfg, AGENT, "agx-0123456789ab", json.dumps({"mode": "write", "workspace": "it's"}))
+    subprocess.run(["bash", "-n", "-c", scripts[0]], check=True)
+    assert not re.search(r"eyJ[A-Za-z0-9_-]{5,}\.", scripts[0])  # no token in the command
+    assert "| docker compose" in scripts[0]

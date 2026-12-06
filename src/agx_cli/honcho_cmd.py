@@ -1380,7 +1380,11 @@ def _recover_upgrade(cfg: AgentsConfig, j: Journal) -> None:
             "honcho: an upgrade was interrupted while migrating; the database may be partly "
             f"migrated. Restore with `agx honcho restore {state['failed_upgrade']['generation']}`."
         )
-    elif "committed" not in j.completed_phases and not state.get("stopped"):
+    elif "committed" in j.completed_phases or state.get("images") == j.meta.get("new_images"):
+        # committed (the marker is gone and the new pins are recorded): only the
+        # api start was cut off
+        ui.warn("honcho: an upgrade had committed but its api didn't start; run `agx honcho up`")
+    elif not state.get("stopped"):
         ui.warn("honcho: an upgrade was interrupted before migrating; run `agx honcho up`")
     j.complete()
 
@@ -2429,7 +2433,12 @@ def destroy(
                     "--no-backup to delete it without a backup."
                 )
             _check_override(cfg)
-            agents = _connected_agents(cfg)
+            try:
+                agents = _connected_agents(cfg)
+            except UserError:
+                if not force:
+                    raise
+                agents = []  # --force: an unreadable registry doesn't block the destroy
             if agents and not force:
                 raise UserError(
                     f"agents are still connected to Honcho: {', '.join(agents)}. Run `agx memory "
