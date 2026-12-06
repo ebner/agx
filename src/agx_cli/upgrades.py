@@ -902,23 +902,21 @@ def _host_data_snapshot(cfg: AgentsConfig, name: str, agent_type: str | None = N
     # (host-side default — ``shutil.copy`` semantics), which is what
     # the rollback path expects.
     vm_archive = f"/tmp/agx-upgrade-snap-{name}-{_utc_stamp()}{archive_mod.ARCHIVE_SUFFIX}"
-    # ``--warning=no-file-changed`` + ``--ignore-failed-read`` so a
-    # live agent rewriting state.db / kanban.db / WAL files mid-walk
-    # doesn't trip ``set -eu`` (GNU tar exits rc=1 on "file changed
-    # as we read it" otherwise). See export_cmd.py for the longer
-    # rationale.
+    # A live agent changes and deletes files mid-walk: see
+    # archive.live_tar_create for which tar exits are tolerated.
     mp.exec_bash(
         cfg.vm.name,
         (
             f"set -eu\n"
             f"cd {cfg.paths.vm_agents_root}\n"
-            f"sudo tar --zstd --warning=no-file-changed --ignore-failed-read "
-            f"{archive_mod.cache_exclude_args(name, agent_type)} "
-            f"-cf {vm_archive} "
-            f"$([ -d {name} ] && echo {name} || true) "
-            f"$([ -f docker-compose.yml ] && echo docker-compose.yml || true) "
-            f"$([ -f .env ] && echo .env || true)\n"
-            f'sudo chown "$(id -u):$(id -g)" {vm_archive}\n'
+            + archive_mod.live_tar_create(
+                f"{archive_mod.cache_exclude_args(name, agent_type)} "
+                f"-cf {vm_archive} "
+                f"$([ -d {name} ] && echo {name} || true) "
+                f"$([ -f docker-compose.yml ] && echo docker-compose.yml || true) "
+                f"$([ -f .env ] && echo .env || true)"
+            )
+            + f'sudo chown "$(id -u):$(id -g)" {vm_archive}\n'
         ),
     )
     mp.transfer_from_vm(cfg.vm.name, vm_archive, archive_path)

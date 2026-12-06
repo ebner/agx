@@ -116,9 +116,8 @@ def export(
             (
                 f"set -eu\n"
                 f"cd {cfg.paths.vm_agents_root}\n"
-                f"sudo tar --zstd --warning=no-file-changed --ignore-failed-read "
-                f"{excludes} -cf {vm_archive} {name}\n"
-                f'sudo chown "$(id -u):$(id -g)" {vm_archive}\n'
+                + archive_mod.live_tar_create(f"{excludes} -cf {vm_archive} {name}")
+                + f'sudo chown "$(id -u):$(id -g)" {vm_archive}\n'
             ),
         )
         target_dir = _archive_dir(cfg, to)
@@ -148,23 +147,17 @@ def export(
 
         out = _archive_dir(cfg, to) / archive_name
         vm_archive = f"/tmp/agx-export-{name}-{_utc_stamp()}{archive_mod.ARCHIVE_SUFFIX}"
-        # ``--warning=no-file-changed`` demotes GNU tar's rc=1 exit on
-        # "file changed as we read it" (the running agent rewriting
-        # state.db / kanban.db / WAL files during the walk) to a
-        # silent ok — without this, ``set -eu`` aborts before the
-        # chown and we get a root-owned archive that SFTP can't read
-        # back. ``--ignore-failed-read`` similarly handles files that
-        # vanish mid-walk. For crash-consistent backups (duplicity-
-        # style) this is the right trade-off; for point-in-time
-        # SQLite snapshots use ``sqlite3 .backup`` instead.
+        # The agent keeps running: files it changes or deletes during the
+        # walk make GNU tar exit 1, which archive.live_tar_create accepts
+        # (crash-consistent archive); real failures still abort before the
+        # chown. For point-in-time SQLite snapshots use ``sqlite3 .backup``.
         mp.exec_bash(
             cfg.vm.name,
             (
                 f"set -eu\n"
                 f"cd {cfg.paths.vm_agents_root}\n"
-                f"sudo tar --zstd --warning=no-file-changed --ignore-failed-read "
-                f"{excludes} -cf {vm_archive} {name}\n"
-                f'sudo chown "$(id -u):$(id -g)" {vm_archive}\n'
+                + archive_mod.live_tar_create(f"{excludes} -cf {vm_archive} {name}")
+                + f'sudo chown "$(id -u):$(id -g)" {vm_archive}\n'
             ),
         )
         mp.transfer_from_vm(cfg.vm.name, vm_archive, out)

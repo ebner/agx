@@ -37,6 +37,27 @@ HERMES_CACHE_PATHS: Final = (
 )
 
 
+def live_tar_create(args: str) -> str:
+    """Bash lines (for a ``set -eu`` script) that run ``sudo tar --zstd
+    <args>`` over a LIVE agent's files.
+
+    A running agent rewrites and deletes files during the walk (SQLite
+    stores, ``.clean_shutdown`` right after a restart). GNU tar then exits
+    1 on create ("file changed as we read it", "File removed before we
+    read it"); ``--ignore-failed-read`` does not change that for a removed
+    file. Exit 1 on create means only that: the archive is complete apart
+    from those files (crash-consistent, the trade-off export and upgrade
+    snapshots accept). Real failures (unreadable paths, write errors) exit
+    2 and still stop the script. Never add ``--exclude-caches`` here (see
+    ``HERMES_CACHE_PATHS``)."""
+    return (
+        "rc=0\n"
+        "sudo tar --zstd --warning=no-file-changed --warning=no-file-removed "
+        f"--ignore-failed-read {args} || rc=$?\n"
+        'if [ "$rc" -gt 1 ]; then exit "$rc"; fi\n'
+    )
+
+
 def cache_exclude_args(name: str, agent_type: str | None) -> str:
     """Shell-ready GNU tar options that leave an agent's caches out of an
     archive whose members start with ``<name>/`` (tar run from the

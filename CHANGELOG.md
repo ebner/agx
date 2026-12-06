@@ -15,6 +15,7 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 - `bench/honcho/`: a reproducible benchmark for choosing the LLMs and embedding model behind a self-hosted Honcho memory server. It runs a synthetic, multilingual family chat history (invented people only) through a local Honcho stack and measures fact extraction, answer accuracy, dream quality, leaks between family members, execution time and cost per model. See its README.
 
 ### Fixed
+- `agx export`, `agx export-cron` and the snapshot before `agx upgrade` no longer fail when the running agent deletes a file while it is being archived (GNU tar's "File removed before we read it", seen right after an agent restart). Files that change or disappear during the walk are tolerated, as changed files already were; real tar failures still stop the command.
 - `agx rollback` writes the archive's `docker-compose.yml` through the same validation as every compose change (after the rest of the archive, which it may depend on); a compose that doesn't validate fails the rollback and the current one stays in place. It used to be extracted raw.
 - Config errors name the field and the reason but no longer repeat the rejected value, which could be a credential.
 - `agx memory` records are written atomically and a corrupt one is an error instead of "nothing enabled".
