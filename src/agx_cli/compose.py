@@ -1059,6 +1059,10 @@ def validate_honcho_pin(role: str, ref: str) -> str:
     return ref
 
 
+HONCHO_TOKENIZER_DIR: Final = "tokenizer"
+HONCHO_TOKENIZER_TARGET: Final = "/tiktoken"
+
+
 def honcho_service_fragments(
     *,
     images: Mapping[str, str],
@@ -1086,7 +1090,16 @@ def honcho_service_fragments(
         "read_only": True,
         "bind": {"create_host_path": False},
     }
-    app_env = {"PYTHON_DOTENV_DISABLED": "1"}
+    # tiktoken's encodings come from a persisted cache, never downloaded at boot:
+    # without it the api needs internet access to start (live VM, 2026-12-05).
+    tokenizer_bind = {
+        "type": "bind",
+        "source": f"./honcho/{HONCHO_TOKENIZER_DIR}",
+        "target": HONCHO_TOKENIZER_TARGET,
+        "read_only": True,
+        "bind": {"create_host_path": False},
+    }
+    app_env = {"PYTHON_DOTENV_DISABLED": "1", "TIKTOKEN_CACHE_DIR": HONCHO_TOKENIZER_TARGET}
     return {
         "honcho-db": {
             "image": db,
@@ -1135,7 +1148,7 @@ def honcho_service_fragments(
             ],
             "env_file": [f"./honcho/{api_env_file}"],
             "environment": dict(app_env),
-            "volumes": [dict(config_bind)],
+            "volumes": [dict(config_bind), dict(tokenizer_bind)],
             "networks": ["default", HONCHO_NETWORK],
             "depends_on": {"honcho-db": {"condition": "service_healthy"}},
             "healthcheck": {
@@ -1158,7 +1171,7 @@ def honcho_service_fragments(
             "entrypoint": ["/app/.venv/bin/python", "-m", "src.deriver"],
             "env_file": [f"./honcho/{api_env_file}"],
             "environment": dict(app_env),
-            "volumes": [dict(config_bind)],
+            "volumes": [dict(config_bind), dict(tokenizer_bind)],
             "networks": ["default", HONCHO_NETWORK],
             "depends_on": {"honcho-db": {"condition": "service_healthy"}},
             "mem_limit": "1g",

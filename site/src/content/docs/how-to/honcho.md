@@ -74,7 +74,11 @@ state, so VM snapshots, rollback and rebuild don't touch it.
 - **The configuration Honcho actually loaded is compared with what agx rendered**, in both the api
   and the deriver: models, endpoints, thinking settings, output caps, authentication on,
   webhooks/telemetry/metrics/experimental features off. Any difference stops the service.
-- **An unauthenticated write must be refused** before the api counts as up.
+- **Authentication must be enforced** before the api counts as up: an anonymous request to a
+  protected, read-only route must be refused, and the same request with an admin token must succeed
+  (a positive control, so a broken server can't pass by refusing everything).
+- **Honcho's tokenizer files are cached** in `honcho/tokenizer/` (fetched once, then loaded without
+  network), so the api doesn't need internet access to start.
 - **The api starts last.** It is the only way in for clients, so nothing is accepted from one
   before every other check has passed; a service that fails a check (or is interrupted while
   being checked) is stopped again.
@@ -195,7 +199,10 @@ schema revision, embedding model, row counts). Only a generation with a manifest
 `agx honcho up --upgrade` moves to `[honcho].image_tag` (or `--tag vX.Y.Z`, which also updates the
 config). It runs the same checks as `up` first (embedding model, override file), stops the api and
 deriver, takes a verified pre-upgrade backup **and restores it into a scratch database** as proof,
-migrates with the new image, and starts everything through the usual checks.
+and migrates with the new image. The new api is then checked in an **isolated container** that only
+Honcho's own network reaches (health, loaded configuration, authentication). Only after those checks
+does the upgrade count as done and the real api start for agents. So no agent can store anything in
+a version that later fails its checks.
 
 If it fails before migrating, nothing changed: `agx honcho up` starts the old version again. If it
 fails while migrating or afterwards, or is interrupted there (Ctrl-C, a crash), the database may be

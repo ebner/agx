@@ -35,6 +35,7 @@ import os
 import re
 import secrets as secrets_mod
 import shlex
+import shutil
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -42,7 +43,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from agx_cli import compose, compose_runner, honcho_render, mp, secretfile, ui
+from agx_cli import backup_tags, compose, compose_runner, honcho_render, mp, secretfile, ui
 from agx_cli import config as cfg_mod
 from agx_cli.config import AgentsConfig
 from agx_cli.errors import RuntimeFailure, UserError
@@ -300,6 +301,7 @@ def _sh(cfg: AgentsConfig, script: str) -> mp.MpResult:
 
 
 _REDACT_RES: Final = (
+    re.compile(r"(eyJ)[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
     re.compile(r"(postgresql(?:\+\w+)?://[^:/\s]+:)[^@\s]+@"),
     re.compile(r"\b(sk-[A-Za-z0-9_-]{6})[A-Za-z0-9_-]+"),
     re.compile(r"(input_value=)(?:'[^']*'|\"[^\"]*\"|[^\s,)]+)"),
@@ -813,25 +815,265 @@ def probe(cfg: AgentsConfig, service: str) -> list[str]:
     return [f"{service}: {p}" for p in honcho_render.compare_probe(cfg.honcho, resolved)]
 
 
-_UNAUTH_CHECK: Final = (
-    "import urllib.request,urllib.error\n"
-    "req=urllib.request.Request('http://127.0.0.1:8000/v3/workspaces',data=b'{\"id\":\"agx-probe\"}',"
-    "headers={'Content-Type':'application/json'},method='POST')\n"
-    "try:\n urllib.request.urlopen(req,timeout=10);print('AGX_AUTH:open')\n"
-    "except urllib.error.HTTPError as e:\n print('AGX_AUTH:%d'%e.code)\n"
+# A protected READ (list workspaces: admin only) without a token must be refused,
+# and the same request with an admin token minted in-container must succeed (the
+# positive control: a 401 from a broken server proves nothing). Read-only on
+# purpose: a write probe on a server with auth accidentally off creates data.
+AUTH_CHECK: Final = (
+    "import datetime,urllib.request,urllib.error\n"
+    "from src.security import JWTParams, create_jwt\n"
+    "def call(tok):\n"
+    " h={'Content-Type':'application/json'}\n"
+    " if tok: h['Authorization']='Bearer '+tok\n"
+    " r=urllib.request.Request('http://127.0.0.1:8000/v3/workspaces/list',data=b'{}',headers=h,"
+    "method='POST')\n"
+    " try:\n  return urllib.request.urlopen(r,timeout=10).status\n"
+    " except urllib.error.HTTPError as e:\n  return e.code\n"
+    "exp=datetime.datetime.now(datetime.UTC)+datetime.timedelta(minutes=2)\n"
+    "print('AGX_AUTH:%s:%s'%(call(None),call(create_jwt(JWTParams(ad=True,exp=exp)))))\n"
 )
+
+
+def auth_verdict(stdout: str) -> str | None:
+    """None when auth is enforced, else what is wrong."""
+    m = re.search(r"AGX_AUTH:(\d+):(\d+)", stdout or "")
+    if not m:
+        return "the authentication check did not run"
+    anon, admin = m.groups()
+    if anon not in ("401", "403"):
+        return f"an unauthenticated request was answered with {anon}"
+    if admin != "200":
+        return f"an admin request was answered with {admin} (positive control failed)"
+    return None
 
 
 def _require_auth_enforced(cfg: AgentsConfig) -> None:
     res = _compose_stdin(
-        cfg, _UNAUTH_CHECK.encode(), "exec", "-T", "honcho-api", "/app/.venv/bin/python", "-"
+        cfg,
+        AUTH_CHECK.encode(),
+        "exec",
+        "-T",
+        "-w",
+        "/app",
+        "-e",
+        "PYTHONPATH=/app",
+        "honcho-api",
+        "/app/.venv/bin/python",
+        "-",
     )
-    m = re.search(r"AGX_AUTH:(\S+)", res.stdout or "")
-    if not m or m.group(1) not in ("401", "403"):
-        raise RuntimeFailure(
-            "honcho-api accepted (or did not answer) an unauthenticated write; refusing to run "
-            "it without authentication"
+    problem = auth_verdict(res.stdout or "")
+    if problem:
+        raise RuntimeFailure(f"honcho-api authentication check failed: {problem}")
+
+
+# ---------------------------------------------------------------- tokenizer cache
+
+_TOKENIZER_LOAD: Final = (
+    "import tiktoken; tiktoken.get_encoding('o200k_base'); tiktoken.get_encoding('cl100k_base')"
+)
+
+
+def tokenizer_dir(cfg: AgentsConfig) -> Path:
+    return stack_dir(cfg) / compose.HONCHO_TOKENIZER_DIR
+
+
+def _tokenizer_run(cfg: AgentsConfig, image: str, *, network: str, writable: bool) -> mp.MpResult:
+    mount = _mount_arg(_vm_path(cfg, tokenizer_dir(cfg)), compose.HONCHO_TOKENIZER_TARGET)
+    return _vm(
+        cfg,
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        network,
+        *(["-u", "0"] if writable else []),
+        "-e",
+        f"TIKTOKEN_CACHE_DIR={compose.HONCHO_TOKENIZER_TARGET}",
+        "--mount",
+        mount if writable else mount + ",readonly",
+        "--entrypoint",
+        "/app/.venv/bin/python",
+        image,
+        "-c",
+        _TOKENIZER_LOAD,
+    )
+
+
+def ensure_tokenizer_cache(cfg: AgentsConfig, image: str) -> None:
+    """Make sure ``honcho/tokenizer/`` holds the tiktoken encodings Honcho
+    loads at startup, verified by loading them with NO network. Seeded once
+    from a container with internet access (container root = the host user,
+    so it can write on the share); tiktoken checks each file's hash itself.
+    The directory is world-readable: the app runs as a subuid and the files
+    are public data."""
+    d = tokenizer_dir(cfg)
+    if d.is_dir() and _tokenizer_run(cfg, image, network="none", writable=False).returncode == 0:
+        return
+    ui.progress("honcho: fetching the tokenizer files once (they are cached afterwards) ...")
+    d.mkdir(mode=0o755, parents=True, exist_ok=True)
+    d.chmod(0o755)
+    backup_tags.tag_dir(d)  # rebuildable: fetched again when missing
+    _await_vm_dir(cfg, d)
+    _need(
+        _tokenizer_run(cfg, image, network="bridge", writable=True),
+        "fetching the tokenizer files (needs internet access once)",
+    )
+    _need(
+        _tokenizer_run(cfg, image, network="none", writable=False),
+        "loading the cached tokenizer files without network",
+    )
+
+
+# ---------------------------------------------------------------- checker (upgrade)
+
+CHECKER_LABEL: Final = "agx.honcho=checker"
+
+
+def _internal_network(cfg: AgentsConfig) -> str:
+    """The Docker network compose created for the internal key, read from the
+    running database container (not guessed from the project name)."""
+    cid = (_compose(cfg, "ps", "-q", "honcho-db").stdout or "").strip().splitlines()
+    if not cid:
+        raise RuntimeFailure("honcho-db is not running; cannot find Honcho's internal network")
+    res = _need(
+        _vm(cfg, "docker", "inspect", cid[0], "--format", "{{json .NetworkSettings.Networks}}"),
+        "inspecting honcho-db",
+    )
+    try:
+        names = list(json.loads(res.stdout.strip() or "{}"))
+    except ValueError as e:
+        raise RuntimeFailure("unparseable network list for honcho-db") from e
+    match = [n for n in names if n.endswith("_" + compose.HONCHO_NETWORK)]
+    if len(match) != 1:
+        raise RuntimeFailure(f"could not identify Honcho's internal network among {names}")
+    return str(match[0])
+
+
+def api_reachable_for_agents(cfg: AgentsConfig) -> bool | None:
+    """Is the running honcho-api on the agents' network under its service
+    name? None when that can't be determined (not running)."""
+    cid = (_compose(cfg, "ps", "-q", "honcho-api").stdout or "").strip().splitlines()
+    if not cid:
+        return None
+    res = _vm(cfg, "docker", "inspect", cid[0], "--format", "{{json .NetworkSettings.Networks}}")
+    try:
+        nets = json.loads((res.stdout or "").strip() or "{}")
+    except ValueError:
+        return None
+    for name, net in nets.items():
+        if str(name).endswith("_" + compose.HONCHO_NETWORK) or not isinstance(net, dict):
+            continue
+        names = (net.get("Aliases") or []) + (net.get("DNSNames") or [])
+        if "honcho-api" in names:
+            return True
+    return False
+
+
+def _check_in_checker(cfg: AgentsConfig, image: str, files: dict[str, str]) -> None:
+    """Start the api image as a throwaway container on the internal network
+    only (no `honcho-api` alias, not on the agents' network, no restart
+    policy), run health, resolved-config probe and auth check in it, remove
+    it. Nothing outside Honcho can reach it, so no client write can be
+    acknowledged before the upgrade commits."""
+    name = f"agx-honcho-check-{secrets_mod.token_hex(4)}"
+    sd = stack_dir(cfg)
+    ui.progress("honcho: checking the new version in an isolated container ...")
+    try:
+        _need(
+            _vm(
+                cfg,
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--network",
+                _internal_network(cfg),
+                "--label",
+                CHECKER_LABEL,
+                "--env-file",
+                _vm_path(cfg, sd / files["api_env"]),
+                "-e",
+                "PYTHON_DOTENV_DISABLED=1",
+                "-e",
+                f"TIKTOKEN_CACHE_DIR={compose.HONCHO_TOKENIZER_TARGET}",
+                "--mount",
+                _mount_arg(_vm_path(cfg, sd / files["config"]), "/app/config.toml") + ",readonly",
+                "--mount",
+                _mount_arg(_vm_path(cfg, tokenizer_dir(cfg)), compose.HONCHO_TOKENIZER_TARGET)
+                + ",readonly",
+                "--entrypoint",
+                "/app/.venv/bin/fastapi",
+                image,
+                "run",
+                "--host",
+                "0.0.0.0",
+                "--workers",
+                "1",
+                "src/main.py",
+            ),
+            "starting the check container",
         )
+        _wait_checker_healthy(cfg, name)
+        res = _docker_stdin(
+            cfg,
+            honcho_render.PROBE_SCRIPT.encode("utf-8"),
+            "exec",
+            "-i",
+            "-w",
+            "/app",
+            "-e",
+            "PYTHONPATH=/app",
+            name,
+            "/app/.venv/bin/python",
+            "-",
+        )
+        resolved = honcho_render.parse_probe(res.stdout or "")
+        if res.returncode != 0 or resolved is None:
+            raise RuntimeFailure("the config probe did not run in the check container")
+        problems = honcho_render.compare_probe(cfg.honcho, resolved)
+        if problems:
+            raise RuntimeFailure(
+                "the new version resolved a different config than agx rendered:\n  "
+                + "\n  ".join(problems)
+            )
+        res = _docker_stdin(
+            cfg,
+            AUTH_CHECK.encode(),
+            "exec",
+            "-i",
+            "-w",
+            "/app",
+            "-e",
+            "PYTHONPATH=/app",
+            name,
+            "/app/.venv/bin/python",
+            "-",
+        )
+        problem = auth_verdict(res.stdout or "")
+        if problem:
+            raise RuntimeFailure(f"the new version's authentication check failed: {problem}")
+    finally:
+        _vm(cfg, "docker", "rm", "-f", name)
+
+
+def _wait_checker_healthy(cfg: AgentsConfig, name: str) -> None:
+    deadline = time.monotonic() + _HEALTH_TIMEOUT_S
+    health = (
+        "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4)"
+    )
+    while True:
+        if _vm(cfg, "docker", "exec", name, "/app/.venv/bin/python", "-c", health).returncode == 0:
+            return
+        running = _vm(cfg, "docker", "inspect", "-f", "{{.State.Running}}", name)
+        if (running.stdout or "").strip() != "true" or time.monotonic() >= deadline:
+            logs = _vm(cfg, "docker", "logs", "--tail", "5", name)
+            tail = redact((logs.stderr or logs.stdout or "").strip()).splitlines()[-3:]
+            raise RuntimeFailure(
+                f"the new version did not come up in the check container: "
+                f"{' | '.join(tail) or 'no output'}"
+            )
+        time.sleep(_HEALTH_INTERVAL_S)
 
 
 # ---------------------------------------------------------------- up
@@ -939,6 +1181,10 @@ def _remove_oneoffs(cfg: AgentsConfig) -> None:
         ),
         "listing one-off containers",
     )
+    checkers = _vm(cfg, "docker", "ps", "-aq", "--filter", f"label={CHECKER_LABEL}")
+    for cid in (checkers.stdout or "").split():
+        ui.warn("honcho: removing a leftover check container from an interrupted upgrade")
+        _need(_vm(cfg, "docker", "rm", "-f", cid), "removing a leftover check container")
     ids = (res.stdout or "").split()
     for cid in ids:
         svc = (
@@ -1080,7 +1326,12 @@ def _mark_upgrade_failed(cfg: AgentsConfig, state: dict[str, Any]) -> None:
     write_state(cfg, state)
 
 
-def _run_up(cfg: AgentsConfig, state: dict[str, Any], journal: Journal) -> dict[str, Any]:
+def _run_up(
+    cfg: AgentsConfig, state: dict[str, Any], journal: Journal, *, start_api: bool = True
+) -> dict[str, Any]:
+    """Bring the stack up through every check. ``start_api=False`` (upgrade)
+    stops after the deriver: the caller checks the new api in an isolated
+    container, commits, then starts the real api (:func:`_start_api`)."""
     for model in honcho_render.models_without_preset(cfg.honcho):
         ui.warn(
             f"no thinking preset for {model}: if it is a thinking model, Honcho's deriver can get "
@@ -1117,6 +1368,7 @@ def _run_up(cfg: AgentsConfig, state: dict[str, Any], journal: Journal) -> dict[
     journal.advance("secrets")
 
     cluster = _prepare_storage(cfg, state)
+    ensure_tokenizer_cache(cfg, images["app"])
     files = _write_generation(cfg, render_generation(cfg, secrets))
     doc = compose.read_compose_doc(cfg)
     compose.set_honcho_blocks(
@@ -1167,12 +1419,9 @@ def _run_up(cfg: AgentsConfig, state: dict[str, Any], journal: Journal) -> dict[
     # before every check passed (an upgrade that fails here loses no writes).
     _start_checked(cfg, "honcho-deriver")
     journal.advance("deriver")
-    _start_checked(cfg, "honcho-api", auth=True)
-    state["stopped"] = False
-    write_state(cfg, state)
+    if start_api:
+        _start_api(cfg, journal)
     _prune_old_generations(cfg, files)
-    journal.advance("api")
-    journal.complete()
     return {
         "running": True,
         "api_url": API_URL_IN_VM,
@@ -1182,6 +1431,16 @@ def _run_up(cfg: AgentsConfig, state: dict[str, Any], journal: Journal) -> dict[
         "embedding": state["embedding"],
         "fresh_install": fresh,
     }
+
+
+def _start_api(cfg: AgentsConfig, journal: Journal) -> None:
+    """Start the real api (exposed to agents) and finish the `up` journal."""
+    _start_checked(cfg, "honcho-api", auth=True)
+    state = read_state(cfg)
+    state["stopped"] = False
+    write_state(cfg, state)
+    journal.advance("api")
+    journal.complete()
 
 
 def _start_checked(cfg: AgentsConfig, service: str, *, auth: bool = False) -> None:
@@ -1228,6 +1487,7 @@ def down(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> dict[str, Any]:
     cfg = cfg_mod.load(config_path)
     _check_supported(cfg)
     with compose.acquire_lock(cfg.paths.host_data_dir):
+        recover_pending(cfg)
         state = read_state(cfg)
         if not state:
             raise UserError("Honcho is not installed")
@@ -1975,17 +2235,25 @@ def upgrade(
                 }
             )
             write_state(cfg, state)
-            payload = _run_up(cfg, read_state(cfg), _up_journal(cfg))
+            up_journal = _up_journal(cfg)
+            payload = _run_up(cfg, read_state(cfg), up_journal, start_api=False)
+            _check_in_checker(cfg, new["app"], files)
             state = read_state(cfg)
             state.pop("upgrading", None)
             state.pop("failed_upgrade", None)
-            write_state(cfg, state)  # the commit point
+            write_state(cfg, state)  # the commit point: nothing reached a client before it
             committed = True
             journal.advance("committed")
         except BaseException as e:
             if committed:  # only the journal bookkeeping failed; the upgrade stands
-                _complete_up_journals(cfg)
                 journal.complete()
+                try:
+                    _start_api(cfg, up_journal)
+                except Exception as start_err:
+                    ui.warn(
+                        f"honcho: upgraded, but the api did not start ({start_err}); "
+                        "run `agx honcho up`"
+                    )
                 raise
             stopped = _compose(cfg, "stop", "honcho-api", "honcho-deriver").returncode == 0
             state = read_state(cfg)
@@ -2016,6 +2284,13 @@ def upgrade(
                 "them again."
             ) from e
         journal.complete()
+        try:
+            _start_api(cfg, up_journal)
+        except Exception as e:
+            raise RuntimeFailure(
+                f"Honcho is upgraded to {cfg.honcho.image_tag}, but its api did not start ({e}). "
+                "Fix the cause and run `agx honcho up`."
+            ) from e
     cfg_saved = cfg_mod.load(config_path)
     if cfg_saved.honcho.image_tag != cfg.honcho.image_tag:
         cfg_saved.honcho.image_tag = cfg.honcho.image_tag
@@ -2091,7 +2366,11 @@ def destroy(
             )
         if not journal.is_phase_done("backed_up"):
             if state.get("initialized") and not no_backup:
-                _compose(cfg, "stop", "honcho-api", "honcho-deriver")
+                # quiesced, or the "final" backup could miss later acknowledged writes
+                _need(
+                    _compose(cfg, "stop", "honcho-api", "honcho-deriver"),
+                    "stopping api/deriver before the final backup",
+                )
                 journal.meta["gen"] = backup_locked(cfg, kind="pre-destroy", scratch=True)[
                     "generation"
                 ]
@@ -2108,6 +2387,7 @@ def destroy(
         for pattern in ("config-*.toml", "api-*.env", "db-*.env"):
             for p in stack_dir(cfg).glob(pattern):
                 p.unlink(missing_ok=True)
+        shutil.rmtree(tokenizer_dir(cfg), ignore_errors=True)  # public files, host-owned
         _remove_runtime_network(cfg)
         if purge:
             _secrets_path(cfg).unlink(missing_ok=True)
@@ -2313,6 +2593,8 @@ def doctor_rows(cfg: AgentsConfig) -> list[tuple[str, str, str]]:
             st, health = str(r.get("State") or "absent"), str(r.get("Health") or "")
             if st != "running" or health not in ("", "healthy"):
                 bad.append(f"{svc}={st}{'/' + health if health else ''}")
+        if not bad and api_reachable_for_agents(cfg) is False:
+            bad.append("honcho-api not reachable as `honcho-api` on the agents' network")
         rows.append(
             (
                 "honcho_running",

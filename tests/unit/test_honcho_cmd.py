@@ -35,6 +35,7 @@ def _r(stdout: str = "", rc: int = 0, stderr: str = "") -> MpResult:
 
 SAMPLE_COUNTS = {"workspaces": 1, "peers": 3, "sessions": 2, "messages": 10, "documents": 5}
 _TEMP_RE = re.compile(r"agx-honcho-restore-[0-9a-f]{8}")
+_CHECK_RE = re.compile(r"agx-honcho-check-[0-9a-f]{8}")
 _CLUSTER_SRC_RE = re.compile(r"/postgres/(c-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8})")
 
 
@@ -81,6 +82,12 @@ class FakeVM:
         self.fail_restore = False
         self.restore_drops_rows = False
         self.offline_denied = 0
+        self.tokenizer_cached = False
+        self.tokenizer_fetches = 0
+        self.checkers: set[str] = set()
+        self.checker_auth: str | None = None  # None = like the real api
+        self.checker_probe_out: str | None = None
+        self.api_on_agent_net = True
         self.chowned: list[str] = []
         self.calls: list[str] = []
         self._sysid = 7000
@@ -108,7 +115,8 @@ class FakeVM:
         if "AGX_PROBE" in text:
             return _r(self.probe_out)
         if "AGX_AUTH" in text:
-            return _r(f"AGX_AUTH:{self.auth}\n")
+            anon = "200" if self.auth == "open" else self.auth
+            return _r(f"AGX_AUTH:{anon}:200\n")
         if "server_version_num" in text:
             return _r("150010\n")
         if "alembic_version" in text:
@@ -135,6 +143,24 @@ class FakeVM:
             return _r() if argv[2] in self.digests else _r(rc=1, stderr="not found")
         if argv[:3] == ("docker", "image", "inspect"):
             return _r(json.dumps([self.digests[argv[3]]]))
+        if argv[:2] == ("docker", "run") and any(a.startswith("import tiktoken") for a in argv):
+            if "none" in argv:  # verification without network
+                return _r() if self.tokenizer_cached else _r(rc=1, stderr="Temporary failure")
+            self.tokenizer_fetches += 1
+            self.tokenizer_cached = True
+            return _r()
+        if argv[:3] == ("docker", "run", "-d") and _CHECK_RE.search(joined):
+            self.checkers.add(_CHECK_RE.search(joined).group(0))
+            return _r("cid\n")
+        if argv[:2] == ("docker", "exec") and _CHECK_RE.search(joined):
+            return _r() if _CHECK_RE.search(joined).group(0) in self.checkers else _r(rc=1)
+        if argv[:2] == ("docker", "ps") and "label=agx.honcho=checker" in argv:
+            return _r("\n".join(sorted(self.checkers)))
+        if argv[:2] == ("docker", "inspect") and argv[2] in ("dbid", "apiid"):
+            nets: dict[str, Any] = {"agents_agx-honcho-internal": {"Aliases": [argv[2]]}}
+            if argv[2] == "dbid" or self.api_on_agent_net:
+                nets["agents_default"] = {"Aliases": ["honcho-api"] if argv[2] == "apiid" else []}
+            return _r(json.dumps(nets))
         if argv[:2] == ("docker", "run") and "pg_controldata" in argv:  # offline read
             if self.offline_denied:
                 self.offline_denied -= 1
@@ -166,6 +192,7 @@ class FakeVM:
             self.temp_running.discard(argv[-1])
             return _r()
         if argv[:2] == ("docker", "rm"):
+            self.checkers.discard(argv[-1])
             self.temp_running.discard(argv[-1])
             self.containers.pop(argv[-1], None)
             return _r()
@@ -223,6 +250,10 @@ class FakeVM:
             for svc in named:
                 self.running.discard(svc)
             return _r()
+        if args[0] == "ps" and "-q" in args:
+            svc = args[-1]
+            ids = {"honcho-db": "dbid", "honcho-api": "apiid"}
+            return _r(ids[svc] + "\n" if svc in self.running and svc in ids else "")
         if args[0] == "ps":
             rows = [
                 {"Service": s, "State": "running", "Health": "healthy"}
@@ -255,6 +286,14 @@ class FakeVM:
         return self._answer(data.decode(), self.db(), self._database(args))
 
     def docker_stdin(self, cfg: AgentsConfig, data: bytes, *args: str) -> MpResult:
+        checker = next((a for a in args if _CHECK_RE.fullmatch(a)), None)
+        if checker:
+            text = data.decode()
+            if "AGX_PROBE" in text:
+                return _r(self.checker_probe_out or self.probe_out)
+            if "AGX_AUTH" in text:
+                return _r(self.checker_auth or "AGX_AUTH:401:200\n")
+            return _r()
         c = next(a for a in args if _TEMP_RE.fullmatch(a))
         return self._answer(data.decode(), self.db(c), self._database(args))
 
@@ -471,7 +510,7 @@ def test_up_stops_api_on_probe_mismatch(cfg: AgentsConfig, config_path: Path, fa
 def test_up_refuses_open_api(cfg: AgentsConfig, config_path: Path, fake: FakeVM) -> None:
     _key(config_path)
     fake.auth = "open"
-    with pytest.raises(RuntimeFailure, match="unauthenticated"):
+    with pytest.raises(RuntimeFailure, match="authentication check failed"):
         _up(config_path)
     assert "honcho-api" not in fake.running  # never left reachable
 
@@ -1471,6 +1510,8 @@ def test_recovery_removes_an_orphaned_migration_container(
     real = fake.vm
 
     def vm(c: AgentsConfig, *a: str) -> MpResult:
+        if a[:3] == ("docker", "ps", "-aq") and "label=agx.honcho=checker" in a:
+            return _r("")
         if a[:3] == ("docker", "ps", "-aq"):
             assert "label=com.docker.compose.oneoff=True" in a
             return _r("run1\nother1\n")
@@ -1500,3 +1541,104 @@ def test_honcho_never_tightens_the_data_dir(
     assert stat.S_IMODE(cfg.paths.host_data_dir.stat().st_mode) == 0o755
     assert stat.S_IMODE(honcho_cmd.stack_dir(cfg).stat().st_mode) == 0o700
     assert stat.S_IMODE(honcho_cmd.backups_dir(cfg).stat().st_mode) == 0o700
+
+
+# ---------------------------------------------------------------- P0: upgrade fence, tokenizer cache
+
+
+def test_upgrade_checks_the_new_api_in_isolation_before_exposing_it(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    fake.calls.clear()
+    honcho_cmd.upgrade(tag="v3.9.0", config_path=config_path)
+    checker_run = next(
+        i
+        for i, c in enumerate(fake.calls)
+        if c.startswith("docker run -d --name agx-honcho-check-")
+    )
+    api_up = next(
+        i
+        for i, c in enumerate(fake.calls)
+        if c.startswith("compose up") and c.endswith("honcho-api")
+    )
+    assert checker_run < api_up  # the real api only after the isolated checks
+    run = fake.calls[checker_run]
+    assert "--network agents_agx-honcho-internal" in run and "agx.honcho=checker" in run
+    assert APP_PIN_NEW in run
+    assert fake.checkers == set()  # removed again
+    assert fake.running == set(compose.HONCHO_SERVICES)
+
+
+@pytest.mark.parametrize(
+    "probe_bad, auth",
+    [(True, None), (False, "AGX_AUTH:200:200\n"), (False, "AGX_AUTH:401:401\n")],
+)
+def test_upgrade_failing_in_the_checker_never_exposes_the_api(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM, probe_bad: bool, auth: str | None
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    if probe_bad:
+        fake.checker_probe_out = PROBE_OK.replace("z-ai/glm-5.3-flash", "openai/gpt-5.4-mini")
+    fake.checker_auth = auth
+    fake.calls.clear()
+    with pytest.raises(RuntimeFailure, match="agx honcho restore g-"):
+        honcho_cmd.upgrade(tag="v3.9.0", config_path=config_path)
+    assert not any(c.startswith("compose up") and c.endswith("honcho-api") for c in fake.calls)
+    assert "honcho-api" not in fake.running
+    assert honcho_cmd.read_state(cfg)["failed_upgrade"]["to"] == APP_PIN_NEW
+    assert fake.checkers == set()
+
+
+def test_auth_verdict_needs_both_controls() -> None:
+    assert honcho_cmd.auth_verdict("AGX_AUTH:401:200") is None
+    assert honcho_cmd.auth_verdict("AGX_AUTH:403:200") is None
+    assert "unauthenticated" in (honcho_cmd.auth_verdict("AGX_AUTH:200:200") or "")
+    assert "positive control" in (honcho_cmd.auth_verdict("AGX_AUTH:401:500") or "")
+    assert "did not run" in (honcho_cmd.auth_verdict("Traceback ...") or "")
+
+
+def test_tokenizer_cache_is_fetched_once_and_removed_by_destroy(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    _up(config_path)
+    assert fake.tokenizer_fetches == 1
+    d = honcho_cmd.tokenizer_dir(cfg)
+    assert stat.S_IMODE(d.stat().st_mode) == 0o755  # read by the app's subuid
+    assert (d / "CACHEDIR.TAG").exists()
+    doc = compose.load_compose(cfg.paths.host_data_dir / "docker-compose.yml")
+    api = doc["services"]["honcho-api"]
+    assert api["environment"]["TIKTOKEN_CACHE_DIR"] == "/tiktoken"
+    assert any(v["target"] == "/tiktoken" and v["read_only"] for v in api["volumes"])
+    honcho_cmd.destroy(yes=True, no_backup=True, config_path=config_path)
+    assert not d.exists()
+
+
+def test_recovery_removes_a_leftover_checker(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    fake.checkers.add("agx-honcho-check-0000abcd")
+    _journal(cfg, honcho_cmd.UPGRADE_OP, ["quiesced", "backed_up", "migrating", "committed"])
+    honcho_cmd.backup(config_path=config_path, emit=False)
+    assert fake.checkers == set()
+
+
+def test_doctor_warns_when_the_api_is_not_on_the_agents_network(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    fake.api_on_agent_net = False
+    rows = {n: (st, d) for n, st, d in honcho_cmd.doctor_rows(cfg)}
+    assert rows["honcho_running"][0] == "warn" and "agents' network" in rows["honcho_running"][1]
+
+
+def test_redact_hides_jwts() -> None:
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJ3Ijoid3MifQ.c2lnbmF0dXJl"
+    assert "eyJ3Ijoid3MifQ" not in honcho_cmd.redact(f"bearer {jwt} rejected")
