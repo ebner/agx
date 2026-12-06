@@ -1645,3 +1645,54 @@ def test_vm_snapshot_suppresses_take_snapshot_emit(
     assert name == "pre-upgrade-coder-x"
     assert take.call_args.kwargs["emit"] is False
     assert take.call_args.kwargs["yes"] is True
+
+
+def test_rollback_removes_a_stray_honcho_key_before_the_start(
+    with_coder: Path, mocker, cfg: AgentsConfig
+) -> None:
+    _write_rollback_archive(cfg, "coder")
+    mocker.patch("agx_cli.ui.confirm", return_value=True)
+    mocker.patch(
+        "agx_cli.mp.info_vm",
+        return_value=_ok(json.dumps({"info": {"agents": {"snapshots": {}}}})),
+    )
+    order: list[str] = []
+    mocker.patch(
+        "agx_cli.compose_runner.stop", side_effect=lambda *a, **k: order.append("stop") or _ok()
+    )
+    mocker.patch(
+        "agx_cli.upgrades._restore_host_snapshot",
+        side_effect=lambda *a, **k: order.append("restore"),
+    )
+    mocker.patch(
+        "agx_cli.compose_runner.up", side_effect=lambda *a, **k: order.append("up") or _ok()
+    )
+    mocker.patch(
+        "agx_cli.memory.honcho.defuse_before_start", side_effect=lambda *a: order.append("defuse")
+    )
+    mocker.patch(
+        "agx_cli.memory.honcho.reconcile_best_effort",
+        side_effect=lambda *a: order.append("reconcile"),
+    )
+    upgrades.rollback("coder", config_path=with_coder)
+    assert order == ["stop", "restore", "defuse", "up", "reconcile"]
+
+
+def test_rollback_recovery_start_also_needs_the_key_check(
+    with_coder: Path, mocker, cfg: AgentsConfig
+) -> None:
+    _write_rollback_archive(cfg, "coder")
+    mocker.patch("agx_cli.ui.confirm", return_value=True)
+    mocker.patch(
+        "agx_cli.mp.info_vm",
+        return_value=_ok(json.dumps({"info": {"agents": {"snapshots": {}}}})),
+    )
+    mocker.patch("agx_cli.compose_runner.stop", return_value=_ok())
+    mocker.patch("agx_cli.upgrades._restore_host_snapshot", side_effect=RuntimeFailure("corrupt"))
+    up = mocker.patch("agx_cli.compose_runner.up", return_value=_ok())
+    mocker.patch(
+        "agx_cli.memory.honcho.defuse_before_start", side_effect=RuntimeFailure("no check")
+    )
+    with pytest.raises(RuntimeFailure, match="corrupt"):
+        upgrades.rollback("coder", config_path=with_coder)
+    up.assert_not_called()  # fail closed: not started with an unchecked key

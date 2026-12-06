@@ -427,8 +427,8 @@ def import_archive(
 def _reconcile_imported(cfg: AgentsConfig, name: str) -> None:
     """Imported files may carry Honcho settings agx's record disagrees with
     (another agent's or another deployment's workspace and key). A running
-    agent is reconciled now; a stopped one by the next `agx start` (or
-    create --reuse-data)."""
+    agent loses a stray key at once and is reconciled; a stopped one loses it
+    now (one-off container) and is reconciled by the next `agx start`."""
     from agx_cli import compose_runner
     from agx_cli.agents_cmd import _detect_type_from_compose
     from agx_cli.memory import honcho as memory_honcho
@@ -440,6 +440,19 @@ def _reconcile_imported(cfg: AgentsConfig, name: str) -> None:
     from agx_cli import mp
 
     running = mp.exec_in_vm(cfg.vm.name, *ps, "ps", "-q", "--status", "running", svc, check=False)
+    try:
+        if (running.stdout or "").strip():
+            # it already runs: take a stray key out first (narrows the window;
+            # the gateway re-reads its settings only at the restart below)
+            memory_honcho.defuse_running(cfg, name)
+        else:
+            memory_honcho.defuse_before_start(cfg, name)
+    except Exception as err:
+        ui.warn(
+            f"honcho: could not check the imported files for a Honcho key ({err}); "
+            f"`agx start {name}` checks again and refuses to start it until that works"
+        )
+        return
     if (running.stdout or "").strip():
         memory_honcho.reconcile_best_effort(cfg, name)
 

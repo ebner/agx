@@ -1775,3 +1775,37 @@ def test_doctor_firecrawl_quiet_after_deliberate_down(cfg: AgentsConfig, mocker)
     [check] = [c for c in report.checks if c.name == "firecrawl_running"]
     assert check.status == "ok"
     assert "agx firecrawl down" in check.detail
+
+
+def test_start_checks_for_a_stray_honcho_key_first(
+    with_coder: Path, mocker, tmp_path: Path
+) -> None:
+    reg = tmp_path / "registry.json"
+    reg.write_text("{}")
+    mocker.patch("agx_cli.memory.honcho.registry_path", return_value=reg)
+    order: list[str] = []
+    mocker.patch(
+        "agx_cli.memory.honcho.defuse_before_start", side_effect=lambda *a: order.append("defuse")
+    )
+    mocker.patch(
+        "agx_cli.compose_runner.start", side_effect=lambda *a: order.append("start") or _ok()
+    )
+    mocker.patch(
+        "agx_cli.memory.honcho.reconcile_best_effort",
+        side_effect=lambda *a: order.append("reconcile"),
+    )
+    ops.start("coder", config_path=with_coder)
+    assert order == ["defuse", "start", "reconcile"]
+
+
+def test_start_refuses_when_the_key_check_fails(with_coder: Path, mocker, tmp_path: Path) -> None:
+    from agx_cli.errors import RuntimeFailure
+
+    reg = tmp_path / "registry.json"
+    reg.write_text("{}")
+    mocker.patch("agx_cli.memory.honcho.registry_path", return_value=reg)
+    mocker.patch("agx_cli.memory.honcho.defuse_before_start", side_effect=RuntimeFailure("x"))
+    start = mocker.patch("agx_cli.compose_runner.start", return_value=_ok())
+    with pytest.raises(RuntimeFailure):
+        ops.start("coder", config_path=with_coder)
+    start.assert_not_called()

@@ -153,7 +153,11 @@ disconnected.
   another agent's workspace) are removed and the agent falls back to built-in memory; an agent agx
   still lists as connected whose restored files lost the connection is marked disconnected, and
   `agx memory enable honcho <agent>` reconnects it to the same workspace. Honcho settings you made
-  by hand are left alone. agx says what it changed.
+  by hand are left alone. agx says what it changed. Before such an agent starts, agx takes a
+  Honcho key that its record doesn't give the agent out of the files, so the agent can't use
+  another agent's workspace even briefly. If that check can't run, agx doesn't start the agent
+  (`agx vm rebuild` starts the others). An import into a running agent can't be checked before a
+  start; there agx removes the key right after unpacking and restarts the agent.
 - **`agx honcho restore`** (or `destroy --force` followed by `up`) can lose a connected agent's
   workspace. `up` re-creates a missing one with its instructions and warns: what Honcho knew from
   that agent since the backup is gone. A workspace that is there stays exactly as it is; one that

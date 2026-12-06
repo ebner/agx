@@ -47,6 +47,27 @@ class Fake:
         self.calls: list[str] = []
         self.restarts = 0
         self.created = 0
+        self.running = True
+
+    def defuse(self, p: dict[str, Any]) -> MpResult:
+        self.calls.append("defuse")
+        b = self.block
+        ws = b.get("workspace") if b else None
+        if (
+            b is not None
+            and ws
+            and re.fullmatch(r"agx-[0-9a-f]{12}", str(ws))
+            and ws != p.get("keep")
+            and "apiKey" in b
+        ):
+            del b["apiKey"]
+            return _r("AGX_DEFUSE:" + json.dumps({"changed": True, "workspace": ws}) + "\n")
+        return _r('AGX_DEFUSE:{"changed": false}\n')
+
+    def run_as_root(self, cfg: AgentsConfig, svc: str, *cmd: str) -> MpResult:
+        # a one-off container: works whether or not the agent runs
+        assert "AGX_DEFUSE" in " ".join(cmd)
+        return self.defuse(json.loads(cmd[-1]))
 
     # --- agent
     def agent(
@@ -58,6 +79,10 @@ class Fake:
         root: bool = False,
     ) -> MpResult:
         text = " ".join(cmd)
+        if not self.running:
+            return MpResult(stdout="", stderr="service is not running", returncode=1)
+        if "AGX_DEFUSE" in text:
+            return self.defuse(json.loads(cmd[-1]))
         if "AGX_INSPECT" in text:
             self.calls.append("inspect")
             out: dict[str, Any] = {
@@ -242,6 +267,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
     monkeypatch.setattr(hermes_config, "read_doc", f.read_doc)
     monkeypatch.setattr(hermes_config, "write_atomically", f.write_atomically)
     monkeypatch.setattr(compose_runner, "restart", f.restart)
+    monkeypatch.setattr(compose_runner, "run_as_root", f.run_as_root)
     monkeypatch.setattr(memory, "_require_hermes", lambda cfg, name: None)
     monkeypatch.setattr(honcho_cmd, "read_state", lambda cfg: {"initialized": True})
     monkeypatch.setattr(honcho_cmd, "honcho_journals", lambda cfg: [])
@@ -1161,3 +1187,91 @@ def test_redaction_leaves_agent_names_alone() -> None:
     assert "abcdefghijklmnopqrstuvwxyz" not in ui.redact_secrets(
         "key sk-abcdefghijklmnopqrstuvwxyz"
     )
+
+
+# ---------------------------------------------------------------- pre-start key removal
+
+
+def _run_defuse(home: Path, keep: str | None) -> dict[str, Any]:
+    import subprocess
+    import sys
+
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", mh.DEFUSE, json.dumps({"home": str(home), "keep": keep})],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return dict(json.loads(out.split("AGX_DEFUSE:", 1)[1]))
+
+
+def test_defuse_script_removes_only_a_stray_agx_key(tmp_path: Path) -> None:
+    hj = tmp_path / "honcho.json"
+    block = {"workspace": "agx-0123456789ab", "apiKey": "eyJa.b.c", "baseUrl": mh.BASE_URL}
+    hj.write_text(json.dumps({"hosts": {"hermes": block}, "other": 1}))
+    (tmp_path / "honcho.json.agx.deadbeef").write_text("{}")  # a killed write
+    assert _run_defuse(tmp_path, "agx-0123456789ab") == {"changed": False}  # its own
+    assert json.loads(hj.read_text())["hosts"]["hermes"]["apiKey"] == "eyJa.b.c"
+    assert not (tmp_path / "honcho.json.agx.deadbeef").exists()
+    assert _run_defuse(tmp_path, None)["changed"] is True
+    d = json.loads(hj.read_text())
+    assert "apiKey" not in d["hosts"]["hermes"]  # the key is gone ...
+    assert (
+        d["hosts"]["hermes"]["workspace"] == "agx-0123456789ab" and d["other"] == 1
+    )  # ... not the rest
+    assert hj.stat().st_mode & 0o777 == 0o600
+
+
+def test_defuse_script_leaves_hand_made_missing_and_malformed_alone(tmp_path: Path) -> None:
+    assert _run_defuse(tmp_path, None) == {"changed": False}
+    hj = tmp_path / "honcho.json"
+    hj.write_text(json.dumps({"hosts": {"hermes": {"workspace": "mine", "apiKey": "k"}}}))
+    assert _run_defuse(tmp_path, None) == {"changed": False}
+    hj.write_text("{not json")
+    assert _run_defuse(tmp_path, None) == {"changed": False, "malformed": True}
+    assert hj.read_text() == "{not json"
+
+
+def test_a_foreign_key_never_reaches_the_start(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    """Another agent's files (no registry entry for this one): the key goes
+    before the start, the reconcile after it deselects Honcho."""
+    _enable(config_path, peer_name="alice")  # the registry now has an entry
+    other_ws = "agx-ffffffffffff"
+    reg = mh.read_registry(cfg)
+    reg["workspaces"][other_ws] = reg["workspaces"].pop(next(iter(reg["workspaces"])))
+    reg["workspaces"][other_ws]["agent"] = "coder2"
+    mh.write_registry(cfg, reg)
+    memory.clear_state(cfg, AGENT)
+    fake.block = {"workspace": other_ws, "apiKey": "eyJa.b.c", "baseUrl": mh.BASE_URL}
+    fake.provider = "honcho"
+    fake.running = False
+    mh.defuse_before_start(cfg, AGENT)
+    assert "apiKey" not in fake.block
+    fake.running = True  # the start
+    assert mh.reconcile(cfg, AGENT)
+    assert fake.provider is None and fake.block is None and not fake.plugin_enabled
+
+
+def test_defuse_keeps_the_agents_own_key(cfg: AgentsConfig, config_path: Path, fake: Fake) -> None:
+    _enable(config_path, peer_name="alice")
+    assert fake.block is not None
+    key = fake.block.get("apiKey")
+    mh.defuse_before_start(cfg, AGENT)
+    assert fake.block.get("apiKey") == key
+
+
+def test_defuse_is_skipped_without_honcho_workspaces(cfg: AgentsConfig, fake: Fake) -> None:
+    fake.block = {"workspace": "agx-ffffffffffff", "apiKey": "eyJa.b.c"}
+    mh.defuse_before_start(cfg, AGENT)
+    assert "defuse" not in fake.calls
+
+
+def test_defuse_fails_closed(
+    cfg: AgentsConfig, config_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable(config_path, peer_name="alice")
+    monkeypatch.setattr(compose_runner, "run_as_root", lambda *a, **k: _r("", 1))
+    with pytest.raises(RuntimeFailure, match="did not start it"):
+        mh.defuse_before_start(cfg, AGENT)

@@ -1461,3 +1461,18 @@ def test_a_resumed_remove_keeps_its_choices(
         remove("coder", yes=True, config_path=saved_config)
     with pytest.raises(UserError, match="--keep-memory"):
         remove("coder", yes=True, delete_data=False, purge_memory=True, config_path=saved_config)
+
+
+def test_create_reuse_data_checks_for_a_stray_honcho_key_before_up(
+    cfg: AgentsConfig, saved_config: Path, stub_runners, mocker
+) -> None:
+    (cfg.paths.host_data_dir / "coder" / ".data").mkdir(parents=True)
+    order: list[str] = []
+    mocker.patch(
+        "agx_cli.memory.honcho.defuse_before_start", side_effect=lambda *a: order.append("defuse")
+    )
+    mocker.patch(
+        "agx_cli.compose_runner.up", side_effect=lambda *a, **k: order.append("up") or _ok()
+    )
+    create(name="coder", agent_type="hermes", reuse_data=True, config_path=saved_config)
+    assert order[:2] == ["defuse", "up"]

@@ -725,18 +725,25 @@ def rollback(
                     f"restarting it with the pre-rollback state..."
                 )
                 try:
+                    if agent_type == "hermes":
+                        from agx_cli.memory import honcho as memory_honcho
+
+                        memory_honcho.defuse_before_start(cfg, name)
                     compose_runner.up(cfg, stopped_svc)
                 except Exception as up_err:
                     ui.warn(f"could not restart {stopped_svc}: {up_err}")
             raise
 
         if archive is not None and svc is not None:
+            if agent_type == "hermes":
+                # the restored files may hold Honcho settings of another time:
+                # no key agx's record doesn't give the agent may reach the start
+                from agx_cli.memory import honcho as memory_honcho
+
+                memory_honcho.defuse_before_start(cfg, name)
             ui.progress(f"recreating {svc} from the restored compose...")
             compose_runner.up(cfg, svc)
             if agent_type == "hermes":
-                # the restored files may hold Honcho settings of another time
-                from agx_cli.memory import honcho as memory_honcho
-
                 memory_honcho.reconcile_best_effort(cfg, name)
 
     ui.emit(

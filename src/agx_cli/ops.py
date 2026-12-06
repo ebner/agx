@@ -38,15 +38,20 @@ def _resolve_service(cfg: AgentsConfig, name: str) -> tuple[str, str]:
 def start(name: str, *, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> None:
     cfg = cfg_mod.load(config_path)
     svc, agent_type = _resolve_service(cfg, name)
-    compose_runner.start(cfg, svc)
     if agent_type == "hermes":
         # files imported while it was stopped may carry Honcho settings agx's
-        # record disagrees with (cheap no-op when agx manages no Honcho workspace)
+        # record disagrees with: no such key may reach the start, the rest is
+        # cleaned after it (both no-ops when agx manages no Honcho workspace)
         from agx_cli.memory import honcho as memory_honcho
 
         if memory_honcho.registry_path(cfg).exists():
             with compose.acquire_lock(cfg.paths.host_data_dir):
+                memory_honcho.defuse_before_start(cfg, name)
+                compose_runner.start(cfg, svc)
                 memory_honcho.reconcile_best_effort(cfg, name)
+            ui.emit({"name": name, "status": "started"}, human=f"{name}: started")
+            return
+    compose_runner.start(cfg, svc)
     ui.emit({"name": name, "status": "started"}, human=f"{name}: started")
 
 

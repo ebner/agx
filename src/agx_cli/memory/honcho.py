@@ -357,6 +357,49 @@ else:
 print("AGX_HJ:" + json.dumps({"ok": True}))
 """
 
+# Before an agent starts on files from elsewhere (import, rollback, rebuild,
+# create --reuse-data): take the KEY out of an agx-written block
+# (agx-<12 hex>) that isn't the workspace agx's record gives this agent. The
+# block itself stays, so the reconcile after the start still sees it (and
+# deselects Honcho); keyless, the plugin can't reach any workspace meanwhile.
+# Runs as the data dir's owner: started as root in a one-off container
+# (entrypoint bypassed, so the image's `hermes` uid may not be mapped yet),
+# it drops to the numeric owner of /opt/data first — container root can't
+# write the subuid-owned share.
+DEFUSE: Final = r"""
+import glob, json, os, re, secrets, sys
+P = json.loads(sys.argv[1])
+home = P.get("home", "/opt/data")
+if os.getuid() == 0:
+    st = os.stat(home)
+    os.setgroups([]); os.setgid(st.st_gid); os.setuid(st.st_uid)
+def done(**o):
+    print("AGX_DEFUSE:" + json.dumps(o)); sys.exit(0)
+path = home + "/honcho.json"
+for stale in glob.glob(path + ".agx.*"):  # a killed write; may hold a key
+    os.unlink(stale)
+try:
+    d = json.load(open(path))
+except FileNotFoundError:
+    done(changed=False)
+except ValueError:
+    done(changed=False, malformed=True)  # left alone; reconcile reports it
+cur = d.get("hosts", {}).get("hermes") if isinstance(d, dict) and isinstance(d.get("hosts"), dict) else None
+ws = cur.get("workspace") if isinstance(cur, dict) else None
+if not (ws and re.fullmatch(r"agx-[0-9a-f]{12}", str(ws)) and ws != P.get("keep") and "apiKey" in cur):
+    done(changed=False)
+del cur["apiKey"]
+tmp = "%s.agx.%s" % (path, secrets.token_hex(8))
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+try:
+    os.write(fd, (json.dumps(d, indent=2) + "\n").encode()); os.fsync(fd)
+finally:
+    os.close(fd)
+os.replace(tmp, path)
+dfd = os.open(home, os.O_RDONLY); os.fsync(dfd); os.close(dfd)
+done(changed=True, workspace=ws)
+"""
+
 # The block's endpoint and schema, read without making any request.
 AGENT_INSPECT_URL: Final = r"""
 import json
@@ -1530,6 +1573,57 @@ def doctor_rows(cfg: AgentsConfig, target: str | None = None) -> list[tuple[str,
             )
         )
     return rows
+
+
+def _defuse_params(cfg: AgentsConfig, agent: str) -> str | None:
+    """None when there is nothing to guard: agx manages no Honcho workspace
+    (an archive's key from another deployment can't reach this one's Honcho)
+    or an unfinished `agx memory` change owns the agent's files."""
+    if not registry_path(cfg).exists() or not read_registry(cfg)["workspaces"]:
+        return None
+    if memory_journals(cfg, agent):
+        return None
+    expected = live_entry(cfg, agent)
+    return json.dumps({"keep": expected[0] if expected else None})
+
+
+def _defuse_result(agent: str, res: mp.MpResult) -> None:
+    out = _marker(res, "AGX_DEFUSE")
+    if out.get("changed"):
+        ui.warn(
+            f"honcho: {agent!r}'s files carried a Honcho key for workspace {out.get('workspace')} "
+            "that agx's record doesn't give this agent; agx removed the key before the agent could "
+            "use it (the leftover settings are cleaned up after the start)"
+        )
+
+
+def defuse_before_start(cfg: AgentsConfig, agent: str) -> None:
+    """Before starting an agent on files from elsewhere: remove a Honcho key
+    agx's record doesn't give it, in a one-off container (works with the
+    agent stopped). Raises when it can't check: the caller must not start
+    the agent then."""
+    params = _defuse_params(cfg, agent)
+    if params is None:
+        return
+    res = compose_runner.run_as_root(
+        cfg, service_name(agent, "hermes"), _AGENT_PY, "-c", DEFUSE, params
+    )
+    try:
+        _defuse_result(agent, res)
+    except RuntimeFailure as err:
+        raise RuntimeFailure(
+            f"could not check {agent!r}'s files for a Honcho key before starting it ({err}); "
+            f"agx did not start it. Fix that and run `agx start {agent}`."
+        ) from err
+
+
+def defuse_running(cfg: AgentsConfig, agent: str) -> None:
+    """The same for a running agent whose files just changed (import):
+    first thing after the extraction, before the reconcile."""
+    params = _defuse_params(cfg, agent)
+    if params is None:
+        return
+    _defuse_result(agent, _agent(cfg, agent, _AGENT_PY, "-c", DEFUSE, params))
 
 
 def reconcile_best_effort(cfg: AgentsConfig, agent: str) -> None:

@@ -906,15 +906,24 @@ def rebuild(
         if not journal.is_phase_done("services_started"):
             # `docker compose up -d` per service via compose_runner, so a
             # single broken agent doesn't take the rest down.
-            for name, agent_type in agent_specs:
-                svc = agents_cmd.service_name(name, agent_type)
-                ui.progress(f"starting {svc}...")
-                compose_runner.up(cfg, svc)
             from agx_cli.memory import honcho as memory_honcho
 
+            started: list[str] = []
             for name, agent_type in agent_specs:
+                svc = agents_cmd.service_name(name, agent_type)
                 if agent_type == "hermes":
-                    memory_honcho.reconcile_best_effort(cfg, name)
+                    try:
+                        # imported files: no Honcho key the record doesn't give it
+                        memory_honcho.defuse_before_start(cfg, name)
+                    except Exception as err:
+                        ui.warn(f"not starting {svc}: {err}")
+                        continue
+                ui.progress(f"starting {svc}...")
+                compose_runner.up(cfg, svc)
+                if agent_type == "hermes":
+                    started.append(name)
+            for name in started:
+                memory_honcho.reconcile_best_effort(cfg, name)
             journal.advance("services_started")
 
     # Sidecar stacks (firecrawl, in-VM inference) also lived only in the

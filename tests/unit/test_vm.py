@@ -1267,3 +1267,24 @@ def test_bare_metal_init_quiet_when_daemon_json_rotates(
     warn = mocker.patch("agx_cli.ui.warn")
     vm._warn_bare_metal_log_rotation()
     warn.assert_not_called()
+
+
+def test_rebuild_does_not_start_an_agent_whose_key_check_failed(mocker, tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    config_path = _saved_config(tmp_path)
+    cfg_mod.save(cfg, config_path)
+    mocks = _stub_rebuild(mocker, cfg, {"hermes-coder": "hermes", "openclaw-personal": "openclaw"})
+    staging = cfg.paths.host_data_dir / ".rebuild-staging"
+    staging.mkdir(parents=True, exist_ok=True)
+    (staging / "coder-stamp.tar.zst").write_bytes(b"")
+    (staging / "personal-stamp.tar.zst").write_bytes(b"")
+    order: list[str] = []
+    mocks["up"].side_effect = lambda c, svc, *a, **k: order.append("up " + svc) or _ok()
+    mocker.patch(
+        "agx_cli.memory.honcho.defuse_before_start",
+        side_effect=lambda c, name: (_ for _ in ()).throw(RuntimeError("no check")),
+    )
+    reconcile = mocker.patch("agx_cli.memory.honcho.reconcile_best_effort")
+    vm.rebuild(yes=True, config_path=config_path)
+    assert order == ["up openclaw-personal"]
+    reconcile.assert_not_called()

@@ -246,6 +246,11 @@ def create(
             elif phase == "service_up":
                 if agent_type == "openclaw":
                     prepare_openclaw_state(cfg, name, svc)
+                if agent_type == "hermes" and reuse_data:
+                    # reused files: no Honcho key agx's record doesn't give it
+                    from agx_cli.memory import honcho as memory_honcho
+
+                    memory_honcho.defuse_before_start(cfg, name)
                 ui.progress(f"starting container {svc}...")
                 compose_runner.up(cfg, svc)
                 if agent_type == "hermes":
