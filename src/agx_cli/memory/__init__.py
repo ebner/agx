@@ -221,6 +221,10 @@ def disable(
         # resolved under the lock: another command may have changed the slot
         state = read_state(cfg, agent_name, profile)
         plugin_name = _honcho_owner(cfg, agent_name) or (state or {}).get("plugin")
+        if plugin_name is None and profile is None:
+            # selected by hand (no agx record): Honcho is still disabled the safe way
+            live = (hermes_config.read_doc(cfg, agent_name).get("memory") or {}).get("provider")
+            plugin_name = "honcho" if live == "honcho" else None
         if plugin_name is None:
             target = agent_name if profile is None else f"{agent_name} (profile {profile!r})"
             raise UserError(f"no memory backend enabled for {target}; nothing to disable")

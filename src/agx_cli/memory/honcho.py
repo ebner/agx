@@ -61,6 +61,7 @@ DISABLE_OP: Final = "memory-honcho-disable"
 ENABLE_PHASES: Final = ["reserved", "workspace", "installed", "configured", "verified", "selected"]
 DISABLE_PHASES: Final = ["deselected", "unconfigured", "restarted", "purged"]
 
+_STATUSES: Final = ("pending", "enabled", "detached", "tombstoned", "purge-pending", "purged")
 _PEER_RE: Final = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 _WS_RE: Final = re.compile(r"^agx-[0-9a-f]{12}$")
 _AGENT_PY: Final = "/opt/hermes/.venv/bin/python"
@@ -82,6 +83,9 @@ def read_registry(cfg: AgentsConfig) -> dict[str, Any]:
         return {"version": 1, "workspaces": {}}
     if data.get("version") != 1 or not isinstance(data.get("workspaces"), dict):
         raise UserError(f"{registry_path(cfg)} has an unknown format; refusing to use it")
+    for ws, e in data["workspaces"].items():
+        if not isinstance(e, dict) or e.get("status") not in _STATUSES:
+            raise UserError(f"{registry_path(cfg)}: workspace {ws!r} has an unknown status")
     return data
 
 
@@ -219,6 +223,7 @@ try:
     if not isinstance(doc, dict):
         raise ValueError("not a mapping")
     out["provider"] = ((doc.get("memory") or {}).get("provider")) or None
+    out["plugin_enabled"] = "honcho" in (((doc.get("plugins") or {}).get("enabled")) or [])
 except Exception as e:
     out["provider_error"] = type(e).__name__
 p = "/opt/data/honcho.json"
@@ -227,7 +232,8 @@ if os.path.exists(p):
         d = json.load(open(p))
         block = ((d.get("hosts") or {}).get("hermes")) if isinstance(d, dict) else None
         out["honcho_json"] = {"block": isinstance(block, dict),
-                              "workspace": (block or {}).get("workspace") if isinstance(block, dict) else None}
+                              "workspace": (block or {}).get("workspace") if isinstance(block, dict) else None,
+                              "default_host": d.get("defaultHost") if isinstance(d, dict) else None}
     except Exception:
         out["honcho_json"] = {"malformed": True}
 out["other_config"] = os.path.exists("/opt/data/.honcho/config.json")
@@ -242,7 +248,17 @@ if os.path.isdir("/opt/data/plugins/honcho"):
     except Exception:
         out["plugin_version"] = None
 out["other_honcho_plugin"] = os.path.isdir("/opt/data/plugins/hermes-honcho-plugin")
-out["env"] = sorted(k for k in os.environ if k.startswith("HONCHO_") or k == "HERMES_HONCHO_HOST")
+def honcho_name(k):
+    return k.startswith("HONCHO_") or k == "HERMES_HONCHO_HOST"
+names = {k for k in os.environ if honcho_name(k)}
+try:  # the plugin also reads the profile's .env (Hermes' secret scope)
+    for line in open("/opt/data/.env"):
+        k = line.split("=", 1)[0].strip().removeprefix("export ").strip()
+        if honcho_name(k):
+            names.add(k)
+except FileNotFoundError:
+    pass
+out["env"] = sorted(names)
 h = subprocess.run(["hermes", "plugins", "install", "--help"], capture_output=True, text=True)
 out["installer_ok"] = "--ref" in h.stdout and "--no-enable" in h.stdout
 print("AGX_INSPECT:" + json.dumps(out))
@@ -277,8 +293,9 @@ if not isinstance(d, dict) or not isinstance(d.get("hosts", {}), dict):
 hosts = d.setdefault("hosts", {})
 cur = hosts.get("hermes")
 if P["mode"] == "write":
-    key = sys.stdin.read().strip()
-    if not key.startswith("eyJ"):
+    import re
+    key = (sys.stdin.readline() or "").strip()
+    if not re.fullmatch(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", key):
         print("AGX_HJ:" + json.dumps({"error": "no key"})); sys.exit(0)
     if not os.path.exists(bk):
         write(bk, {"had_block": cur is not None, "block": cur})
@@ -288,16 +305,23 @@ if P["mode"] == "write":
     hosts["hermes"] = block
     write(path, d)
 else:
-    before = json.load(open(bk)) if os.path.exists(bk) else {"had_block": False}
-    if isinstance(cur, dict) and cur.get("workspace") not in (None, P["workspace"]):
+    ours = isinstance(cur, dict) and cur.get("workspace") == P["workspace"]
+    if not os.path.exists(bk):
+        # nothing to put back: drop only agx's own block (a replay after the
+        # before-image was restored and removed must not delete that block)
+        if ours:
+            hosts.pop("hermes", None)
+            write(path, d)
+        print("AGX_HJ:" + json.dumps({"ok": True})); sys.exit(0)
+    if isinstance(cur, dict) and not ours:
         print("AGX_HJ:" + json.dumps({"error": "foreign block"})); sys.exit(0)
+    before = json.load(open(bk))
     if before.get("had_block") and before.get("block") is not None:
         hosts["hermes"] = before["block"]
     else:
         hosts.pop("hermes", None)
     write(path, d)
-    if os.path.exists(bk):
-        os.unlink(bk)
+    os.unlink(bk)
 print("AGX_HJ:" + json.dumps({"ok": True}))
 """
 
@@ -307,7 +331,10 @@ AGENT_VERIFY: Final = r"""
 import json, sys, urllib.request, urllib.error
 P = json.loads(sys.argv[1])
 b = json.load(open("/opt/data/honcho.json"))["hosts"]["hermes"]
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None  # never carry the key to another location
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 def call(ws, tok):
     h = {"Content-Type": "application/json"}
     if tok:
@@ -340,19 +367,21 @@ def call(m, p, body, tok):
 def admin():
     import datetime
     return create_jwt(JWTParams(ad=True, exp=datetime.datetime.now(datetime.UTC) + datetime.timedelta(minutes=10)))
-def workspace_exists(ws):
+def find_workspace(ws):
+    # the workspace's list item (with its immutable uid), or None; walks every
+    # page, and any error is fatal (never "absent")
     tok, page = admin(), 1
-    while page < 200:
+    while True:
         st, data = call("POST", "/v3/workspaces/list?page=%d&size=100" % page, {}, tok)
-        if st != 200:
-            raise SystemExit("AGX_ERR:list %s" % st)
+        if st != 200 or not isinstance(data, dict):
+            print("AGX_ERR:" + json.dumps({"list": st})); raise SystemExit(0)
         items = data.get("items") or []
-        if any(i.get("id") == ws for i in items):
-            return True
+        for i in items:
+            if i.get("id") == ws:
+                return i
         if len(items) < 100:
-            return False
+            return None
         page += 1
-    return False
 """
 
 # Get-or-create the workspace with its own key and merge the language
@@ -362,8 +391,11 @@ API_WORKSPACE: Final = (
     + r"""
 P = json.loads(__P__)
 ws = P["workspace"]
-if P.get("must_be_new") and workspace_exists(ws):
+item = find_workspace(ws)
+if item is not None and P.get("must_be_new"):
     print("AGX_WS:" + json.dumps({"error": "exists"})); raise SystemExit(0)
+if item is not None and P.get("expect_uid") and item.get("uid") != P["expect_uid"]:
+    print("AGX_WS:" + json.dumps({"error": "replaced"})); raise SystemExit(0)
 key = create_jwt(JWTParams(w=ws))
 st, w = call("POST", "/v3/workspaces", {"id": ws}, key)
 if st not in (200, 201):
@@ -373,6 +405,8 @@ conf["custom_instructions"] = P["instructions"]
 card = dict(conf.get("peer_card") or {})
 card["custom_instructions"] = P["card_instructions"]
 conf["peer_card"] = card
+if P.get("expect_uid") and w.get("uid") != P["expect_uid"]:
+    print("AGX_WS:" + json.dumps({"error": "replaced"})); raise SystemExit(0)
 st, _ = call("PUT", "/v3/workspaces/" + ws, {"configuration": conf}, key)
 st2, w2 = call("POST", "/v3/workspaces", {"id": ws}, key)
 print("AGX_WS:" + json.dumps({"status": st, "uid": (w2 or {}).get("uid"),
@@ -385,48 +419,73 @@ API_PROBE_CREATE: Final = (
     + r"""
 ws = __P__
 st, w = call("POST", "/v3/workspaces", {"id": ws}, create_jwt(JWTParams(w=ws)))
-print("AGX_PROBE:" + json.dumps({"status": st}))
+print("AGX_PROBE:" + json.dumps({"status": st, "uid": (w or {}).get("uid")}))
 """
 )
 
-# Delete a workspace: end its sessions first (v3.8.0 refuses with active ones),
-# then wait until the admin list no longer shows it.
+# Delete a workspace, only if it still is the one agx recorded (immutable
+# uid): end its sessions first (v3.8.0 refuses with active ones, 409), then
+# wait until the admin list no longer shows it. Every status is checked.
 API_DELETE: Final = (
     _API_PRELUDE
     + r"""
-ws = __P__
-if not workspace_exists(ws):
+P = json.loads(__P__)
+ws, uid = P["workspace"], P.get("uid")
+item = find_workspace(ws)
+if item is None:
     print("AGX_DEL:" + json.dumps({"gone": True})); raise SystemExit(0)
+if uid and item.get("uid") != uid:
+    print("AGX_DEL:" + json.dumps({"error": "replaced"})); raise SystemExit(0)
 key = create_jwt(JWTParams(w=ws))
-for _ in range(60):
-    st, page = call("POST", "/v3/workspaces/%s/sessions/list?size=100" % ws, {}, key)
-    items = (page or {}).get("items") or []
-    if not items:
+for attempt in range(10):
+    for _ in range(60):
+        st, page = call("POST", "/v3/workspaces/%s/sessions/list?size=100" % ws, {}, key)
+        if st != 200 or not isinstance(page, dict):
+            print("AGX_DEL:" + json.dumps({"error": "sessions list %s" % st})); raise SystemExit(0)
+        items = page.get("items") or []
+        if not items:
+            break
+        for s in items:
+            st, _ = call("DELETE", "/v3/workspaces/%s/sessions/%s" % (ws, s["id"]), None, key)
+            if st not in (202, 404):
+                print("AGX_DEL:" + json.dumps({"error": "session delete %s" % st})); raise SystemExit(0)
+    st, _ = call("DELETE", "/v3/workspaces/" + ws, None, key)
+    if st in (202, 404):
         break
-    for s in items:
-        call("DELETE", "/v3/workspaces/%s/sessions/%s" % (ws, s["id"]), None, key)
+    if st != 409:
+        print("AGX_DEL:" + json.dumps({"error": "delete %s" % st})); raise SystemExit(0)
     time.sleep(2)
-st, _ = call("DELETE", "/v3/workspaces/" + ws, None, key)
+else:
+    print("AGX_DEL:" + json.dumps({"error": "sessions kept reappearing (409)"})); raise SystemExit(0)
 for _ in range(90):
-    if not workspace_exists(ws):
+    if find_workspace(ws) is None:
         print("AGX_DEL:" + json.dumps({"gone": True})); raise SystemExit(0)
     time.sleep(2)
-print("AGX_DEL:" + json.dumps({"gone": False, "status": st}))
+print("AGX_DEL:" + json.dumps({"gone": False}))
 """
 )
 
 
-def _api_workspace(cfg: AgentsConfig, ws: str, *, must_be_new: bool) -> dict[str, Any]:
+def _api_workspace(
+    cfg: AgentsConfig, ws: str, *, must_be_new: bool, expect_uid: str | None
+) -> dict[str, Any]:
     params = {
         "workspace": ws,
         "must_be_new": must_be_new,
+        "expect_uid": expect_uid,
         "instructions": LANGUAGE_INSTRUCTIONS,
         "card_instructions": CARD_INSTRUCTIONS,
     }
-    out = _marker(_api(cfg, API_WORKSPACE.replace("__P__", repr(json.dumps(params)))), "AGX_WS")
+    res = _api(cfg, API_WORKSPACE.replace("__P__", repr(json.dumps(params))))
+    _api_error(res)
+    out = _marker(res, "AGX_WS")
     if out.get("error") == "exists":
         raise UserError(
             f"Honcho already has a workspace {ws!r} that agx didn't create; refusing to adopt it"
+        )
+    if out.get("error") == "replaced":
+        raise UserError(
+            f"workspace {ws} was deleted and re-created since agx set it up; refusing to touch it"
         )
     if out.get("error") or out.get("status") != 200 or not out.get("uid"):
         raise RuntimeFailure(f"setting up the Honcho workspace failed ({out})")
@@ -436,10 +495,22 @@ def _api_workspace(cfg: AgentsConfig, ws: str, *, must_be_new: bool) -> dict[str
     return dict(out)
 
 
-def _api_delete_workspace(cfg: AgentsConfig, ws: str) -> None:
-    out = _marker(_api(cfg, API_DELETE.replace("__P__", repr(ws))), "AGX_DEL")
+def _api_error(res: mp.MpResult) -> None:
+    m = re.search(r"^AGX_ERR:(.*)$", res.stdout or "", re.M)
+    if m:
+        raise RuntimeFailure(f"Honcho's workspace list failed ({m.group(1)})")
+
+
+def _api_delete_workspace(cfg: AgentsConfig, ws: str, uid: str | None) -> None:
+    res = _api(cfg, API_DELETE.replace("__P__", repr(json.dumps({"workspace": ws, "uid": uid}))))
+    _api_error(res)
+    out = _marker(res, "AGX_DEL")
+    if out.get("error") == "replaced":
+        raise UserError(f"workspace {ws} was re-created by someone else; agx won't delete it")
+    if out.get("error"):
+        raise RuntimeFailure(f"deleting Honcho workspace {ws} failed ({out['error']})")
     if not out.get("gone"):
-        raise RuntimeFailure(f"Honcho did not delete workspace {ws} in time ({out}); run it again")
+        raise RuntimeFailure(f"Honcho did not delete workspace {ws} in time; run it again")
 
 
 # ---------------------------------------------------------------- inspection
@@ -567,6 +638,11 @@ def _preflight(
     hj = info.get("honcho_json") or {}
     if hj.get("malformed"):
         raise UserError("the agent's honcho.json is not valid JSON; fix or remove it first")
+    if hj.get("default_host") not in (None, "hermes"):
+        raise UserError(
+            f"the agent's honcho.json sets defaultHost {hj['default_host']!r}, so the plugin "
+            "would not read the settings agx writes; remove it first"
+        )
     reg = read_registry(cfg)
     found = entry_for(reg, agent)
     if hj.get("block") and (not found or hj.get("workspace") != found[0]):
@@ -610,9 +686,15 @@ def enable(
         )
     if journal is not None and journal.meta.get("peer_name") != peer:
         raise UserError("resume the interrupted enable with the same --peer-name")
+    if found:
+        _check_deployment(cfg, found[1])
     if found and found[1]["status"] == "enabled" and journal is None:
-        ui.info(f"{agent!r} is already connected to Honcho (workspace {found[0]})")
-        return {"workspace": found[0], "status": "enabled", "changed": False}
+        info = inspect_agent(cfg, agent)
+        hj = info.get("honcho_json") or {}
+        if info.get("provider") == NAME and hj.get("workspace") == found[0]:
+            ui.info(f"{agent!r} is already connected to Honcho (workspace {found[0]})")
+            return {"workspace": found[0], "status": "enabled", "changed": False}
+        ui.warn(f"{agent!r}'s Honcho settings drifted from what agx set up; repairing them")
     pre = _preflight(cfg, agent, replace=replace, journal=journal)
 
     if journal is None:
@@ -623,6 +705,11 @@ def enable(
             ENABLE_PHASES,
             meta={"peer_name": peer, "previous_provider": pre["provider"]},
         )
+    if journal.is_phase_done("selected") or (
+        journal.is_phase_done("verified") and pre["provider"] == NAME
+    ):
+        # the switch landed before an interruption: only finish forward
+        return _commit_enable(cfg, agent, journal, peer)
     try:
         # reserved: the workspace id is fixed before anything remote happens
         if found:
@@ -648,11 +735,11 @@ def enable(
         entry = read_registry(cfg)["workspaces"][ws]
 
         ui.progress(f"honcho: setting up workspace {ws} ...")
-        out = _api_workspace(cfg, ws, must_be_new=not entry.get("uid"))
-        if entry.get("uid") and entry["uid"] != out["uid"]:
-            raise RuntimeFailure(
-                f"workspace {ws} was deleted and re-created since it was set up; refusing"
-            )
+        # recorded BEFORE the create: a lost answer must not make the retry
+        # refuse the workspace this enable created itself
+        first = not entry.get("uid") and not entry.get("create_started")
+        _set_entry(cfg, ws, create_started=True)
+        out = _api_workspace(cfg, ws, must_be_new=first, expect_uid=entry.get("uid"))
         _set_entry(cfg, ws, uid=out["uid"])
         journal.advance("workspace")
 
@@ -684,8 +771,9 @@ def enable(
             "ai_peer": entry["ai_peer"],
             "peer_name": peer,
         }
-        out = _marker(_pipe_key(cfg, agent, ws, json.dumps(params)), "AGX_HJ")
-        if not out.get("ok"):
+        res = _pipe_key(cfg, agent, ws, json.dumps(params))
+        out = _marker(res, "AGX_HJ")
+        if res.returncode != 0 or not out.get("ok"):
             raise RuntimeFailure(f"writing the agent's honcho.json failed ({out.get('error')})")
         res = _agent(cfg, agent, "sh", "-c", "hermes plugins enable honcho </dev/null")
         if res.returncode != 0:
@@ -694,7 +782,7 @@ def enable(
             )
         journal.advance("configured")
 
-        _verify_access(cfg, agent, ws)
+        _verify_access(cfg, agent, ws, journal)
         journal.advance("verified")
 
         # the one atomic switch: until here the agent ran on its old memory
@@ -706,8 +794,15 @@ def enable(
         if not journal.is_phase_done("selected"):
             _rollback_enable(cfg, agent, journal)
         raise
+    return _commit_enable(cfg, agent, journal, peer)
 
-    # committed: from here an interruption is finished by running enable again
+
+def _commit_enable(cfg: AgentsConfig, agent: str, journal: Journal, peer: str) -> dict[str, Any]:
+    """After the switch: restart, check, record. An interruption here is
+    finished by running enable again (never rolled back)."""
+    ws = str(journal.meta["workspace"])
+    if not journal.is_phase_done("selected"):
+        journal.advance("selected")
     _restart_and_check(cfg, agent, expect="honcho")
     from agx_cli import memory as memory_mod
 
@@ -724,13 +819,34 @@ def enable(
     }
 
 
+def _check_deployment(cfg: AgentsConfig, entry: dict[str, Any]) -> None:
+    current = honcho_cmd.read_secrets(cfg).get("deployment_id")
+    if entry.get("deployment_id") and current and entry["deployment_id"] != current:
+        raise UserError(
+            "this agent's Honcho workspace belongs to another Honcho deployment (different "
+            "honcho/secrets.json); `agx memory disable` it first"
+        )
+
+
 def _rollback_enable(cfg: AgentsConfig, agent: str, journal: Journal) -> None:
     """Before the switch nothing selected Honcho: put honcho.json back, disable
-    the plugin, keep the workspace (detached; the next enable reuses it)."""
+    the plugin, keep the workspace (detached; the next enable reuses it).
+    If the switch DID land (killed between the config write and its journal
+    entry), or the provider can't be read, nothing is rolled back: running
+    enable again finishes forward."""
     ws = journal.meta.get("workspace")
     try:
+        provider = _current_provider(inspect_agent(cfg, agent))
+    except Exception:
+        ui.warn("honcho: could not read the agent's provider; run the command again to finish")
+        return
+    if provider == NAME:
+        journal.advance("selected")
+        ui.warn("honcho: the switch to Honcho had already happened; run enable again to finish")
+        return
+    try:
         if journal.is_phase_done("installed") or journal.is_phase_done("configured"):
-            _agent(
+            res = _agent(
                 cfg,
                 agent,
                 _AGENT_PY,
@@ -738,28 +854,58 @@ def _rollback_enable(cfg: AgentsConfig, agent: str, journal: Journal) -> None:
                 HONCHO_JSON_WRITER,
                 json.dumps({"mode": "restore", "workspace": ws}),
             )
+            if not _marker(res, "AGX_HJ").get("ok"):
+                raise RuntimeFailure("restoring honcho.json failed")
             _agent(cfg, agent, "sh", "-c", "hermes plugins disable honcho </dev/null")
+            if inspect_agent(cfg, agent).get("plugin_enabled"):
+                raise RuntimeFailure("the Honcho plugin is still enabled")
         if ws:
             _set_entry(cfg, str(ws), status="detached")
     except Exception as e:  # report the original failure, not the cleanup's
-        ui.warn(f"honcho: cleaning up the failed enable did not finish ({e})")
+        ui.warn(
+            f"honcho: cleaning up the failed enable did not finish ({e}); run "
+            f"`agx memory enable honcho {agent}` again to finish, or `agx memory disable {agent}`"
+        )
+        return
     journal.complete()
 
 
-def _verify_access(cfg: AgentsConfig, agent: str, ws: str) -> None:
+def _cleanup_probe(cfg: AgentsConfig, journal: Journal) -> None:
+    probe, uid = journal.meta.get("probe"), journal.meta.get("probe_uid")
+    if not probe:
+        return
+    if uid:  # only ever the workspace this probe created (its uid)
+        _api_delete_workspace(cfg, str(probe), str(uid))
+    journal.meta.pop("probe", None)
+    journal.meta.pop("probe_uid", None)
+    journal.save()
+
+
+def _verify_access(cfg: AgentsConfig, agent: str, ws: str, journal: Journal) -> None:
     """From the agent, as a separate process, before Honcho is selected."""
-    probe = f"agx-probe-{secrets_mod.token_hex(6)}"
-    created = _marker(_api(cfg, API_PROBE_CREATE.replace("__P__", repr(probe))), "AGX_PROBE")
     try:
-        if created.get("status") not in (200, 201):
-            raise RuntimeFailure(f"creating the probe workspace failed ({created})")
+        _cleanup_probe(cfg, journal)  # a probe left by an interrupted run
+    except Exception as e:
+        ui.warn(f"honcho: an earlier probe workspace was not deleted ({e})")
+    probe = f"agx-probe-{secrets_mod.token_hex(6)}"
+    journal.meta["probe"] = probe
+    journal.save()
+    created = _marker(_api(cfg, API_PROBE_CREATE.replace("__P__", repr(probe))), "AGX_PROBE")
+    if created.get("status") != 201 or not created.get("uid"):
+        # 200 = it existed already: not ours, never delete it
+        journal.meta.pop("probe", None)
+        journal.save()
+        raise RuntimeFailure(f"creating a fresh probe workspace failed ({created.get('status')})")
+    journal.meta["probe_uid"] = created["uid"]
+    journal.save()
+    try:
         out = _marker(
             _agent(cfg, agent, _AGENT_PY, "-c", AGENT_VERIFY, json.dumps({"probe": probe})),
             "AGX_VERIFY",
         )
     finally:
         try:
-            _api_delete_workspace(cfg, probe)
+            _cleanup_probe(cfg, journal)
         except Exception as e:
             ui.warn(f"honcho: the probe workspace {probe} was not deleted ({e})")
     problems = []
@@ -781,11 +927,17 @@ def _restart_and_check(cfg: AgentsConfig, agent: str, *, expect: str | None) -> 
     res = compose_runner.restart(cfg, svc)
     if res.returncode != 0:
         raise RuntimeFailure(f"restarting {svc} failed; run the command again to finish")
-    out = _agent(cfg, agent, "sh", "-c", "hermes memory status </dev/null 2>&1").stdout or ""
+    res = _agent(cfg, agent, "sh", "-c", "hermes memory status </dev/null 2>&1")
+    out = res.stdout or ""
     m = re.search(r"Provider:\s+(\S+)", out)
-    got = m.group(1) if m else None
+    if res.returncode != 0 or not m:
+        raise RuntimeFailure(
+            f"`hermes memory status` did not answer in {agent!r} after the restart; run the "
+            "command again"
+        )
+    got = m.group(1)
     if expect is None:
-        if got not in (None, "(none"):
+        if got != "(none":
             raise RuntimeFailure(f"{agent!r} still reports memory provider {got!r}")
         return
     if got != expect or not re.search(r"Status:\s+available", out):
@@ -812,8 +964,19 @@ def disable(
             f"an interrupted `agx memory enable honcho {agent}` is pending; run it again first"
         )
     journal = next((j for j in pending if j.op == DISABLE_OP), None)
+    if journal is not None and bool(journal.meta.get("purge")) != purge:
+        raise UserError(
+            "resume the interrupted disable with the same flags"
+            + (
+                " (it was started with --purge)"
+                if journal.meta.get("purge")
+                else " (without --purge)"
+            )
+        )
     reg = read_registry(cfg)
     found = entry_for(reg, agent)
+    if found:
+        _check_deployment(cfg, found[1])
     ws = found[0] if found else None
     if journal is None:
         journal = Journal.begin(
@@ -833,20 +996,25 @@ def disable(
             hermes_config.write_atomically(cfg, agent, doc)
         journal.advance("deselected")
     if not journal.is_phase_done("unconfigured"):
-        out = _marker(
-            _agent(
-                cfg,
-                agent,
-                _AGENT_PY,
-                "-c",
-                HONCHO_JSON_WRITER,
-                json.dumps({"mode": "restore", "workspace": ws}),
-            ),
-            "AGX_HJ",
-        )
-        if not out.get("ok"):
-            raise RuntimeFailure(f"removing agx's honcho.json settings failed ({out.get('error')})")
+        if ws:  # agx's block only; a config-only setup keeps its honcho.json
+            out = _marker(
+                _agent(
+                    cfg,
+                    agent,
+                    _AGENT_PY,
+                    "-c",
+                    HONCHO_JSON_WRITER,
+                    json.dumps({"mode": "restore", "workspace": ws}),
+                ),
+                "AGX_HJ",
+            )
+            if not out.get("ok"):
+                raise RuntimeFailure(
+                    f"removing agx's honcho.json settings failed ({out.get('error')})"
+                )
         _agent(cfg, agent, "sh", "-c", "hermes plugins disable honcho </dev/null")
+        if inspect_agent(cfg, agent).get("plugin_enabled"):
+            raise RuntimeFailure("the Honcho plugin is still enabled; run the command again")
         journal.advance("unconfigured")
     if not journal.is_phase_done("restarted"):
         _restart_and_check(cfg, agent, expect=None)
@@ -858,8 +1026,9 @@ def disable(
         journal.advance("restarted")
     if purge and ws and not journal.is_phase_done("purged"):
         ui.progress(f"honcho: deleting workspace {ws} and everything in it ...")
+        entry = read_registry(cfg)["workspaces"].get(str(ws)) or {}
         _set_entry(cfg, str(ws), status="purge-pending")
-        _api_delete_workspace(cfg, str(ws))
+        _api_delete_workspace(cfg, str(ws), entry.get("uid"))
         _set_entry(cfg, str(ws), status="purged")
         journal.advance("purged")
     journal.complete()

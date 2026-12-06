@@ -64,6 +64,7 @@ class Fake:
                 "other_honcho_plugin": self.other_plugin,
                 "env": self.env,
                 "installer_ok": True,
+                "plugin_enabled": self.plugin_enabled,
             }
             if self.malformed:
                 out["honcho_json"] = {"malformed": True}
@@ -139,6 +140,12 @@ class Fake:
             self.calls.append("workspace " + ws)
             if p["must_be_new"] and ws in self.workspaces:
                 return _r('AGX_WS:{"error": "exists"}\n')
+            if (
+                p.get("expect_uid")
+                and ws in self.workspaces
+                and self.workspaces[ws] != p["expect_uid"]
+            ):
+                return _r('AGX_WS:{"error": "replaced"}\n')
             self.workspaces.setdefault(ws, "uid-" + ws)
             self.configs[ws] = {
                 "custom_instructions": p["instructions"],
@@ -148,11 +155,18 @@ class Fake:
             return _r("AGX_WS:" + json.dumps(out) + "\n")
         if "AGX_PROBE" in script:
             ws = ast.literal_eval(script.split("ws = ", 1)[1].split("\n", 1)[0])
-            self.workspaces[ws] = "uid-probe"
-            return _r('AGX_PROBE:{"status": 201}\n')
+            existed = ws in self.workspaces
+            self.workspaces.setdefault(ws, "uid-" + ws)
+            out = {"status": 200 if existed else 201, "uid": self.workspaces[ws]}
+            return _r("AGX_PROBE:" + json.dumps(out) + "\n")
         if "AGX_DEL" in script:
-            ws = ast.literal_eval(script.split("ws = ", 1)[1].split("\n", 1)[0])
+            p = json.loads(
+                ast.literal_eval(script.split("P = json.loads(", 1)[1].split(")\n", 1)[0])
+            )
+            ws = p["workspace"]
             self.calls.append("delete " + ws)
+            if ws in self.workspaces and p.get("uid") and self.workspaces[ws] != p["uid"]:
+                return _r('AGX_DEL:{"error": "replaced"}\n')
             self.workspaces.pop(ws, None)
             return _r('AGX_DEL:{"gone": true}\n')
         raise AssertionError("unexpected api script")
@@ -426,3 +440,161 @@ def test_honcho_registry_is_not_an_agent_record(
     _enable(config_path, peer_name="alice")
     names = [p.name for p in (cfg.paths.host_data_dir / ".memory-state").glob("*.json")]
     assert names == [f"{AGENT}.json"]
+
+
+# ---------------------------------------------------------------- review fixes (C1 code review)
+
+
+def _journal(
+    cfg: AgentsConfig, op: str, phases: list[str], done: list[str], **meta: Any
+) -> Journal:
+    j = Journal.begin(cfg.paths.host_data_dir, op, AGENT, phases, meta=meta)
+    for ph in done:
+        j.advance(ph)
+    return j
+
+
+def test_a_landed_switch_is_finished_forward_never_rolled_back(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    """Killed after the config.yaml write but before its journal entry."""
+    ws = "agx-0123456789ab"
+    fake.workspaces[ws] = "uid-1"
+    fake.block = {"schemaVersion": 2, "workspace": ws, "baseUrl": mh.BASE_URL}
+    fake.plugin_sha, fake.plugin_enabled, fake.provider = mh.PLUGIN_SHA, True, "honcho"
+    mh._set_entry(
+        cfg, ws, agent=AGENT, ai_peer=AGENT, peer_name="alice", status="pending", uid="uid-1"
+    )
+    _journal(
+        cfg,
+        mh.ENABLE_OP,
+        mh.ENABLE_PHASES,
+        ["reserved", "workspace", "installed", "configured", "verified"],
+        peer_name="alice",
+        workspace=ws,
+    )
+    fake.calls.clear()
+    out = _enable(config_path)
+    assert out["status"] == "enabled"
+    assert "honcho-json-restore" not in fake.calls and "verify" not in fake.calls
+    assert fake.block["workspace"] == ws and fake.provider == "honcho"
+
+
+def test_rollback_skips_when_the_switch_already_happened(
+    cfg: AgentsConfig, config_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def write_then_die(cfg: AgentsConfig, agent: str, doc: Any, profile: str | None = None) -> None:
+        fake.provider = (doc.get("memory") or {}).get("provider")
+        raise KeyboardInterrupt  # killed right after the rename
+
+    monkeypatch.setattr(hermes_config, "write_atomically", write_then_die)
+    with pytest.raises(KeyboardInterrupt):
+        _enable(config_path, peer_name="alice")
+    assert fake.block is not None and fake.plugin_enabled  # nothing undone
+    (j,) = mh.memory_journals(cfg)
+    assert j.is_phase_done("selected")
+    monkeypatch.setattr(hermes_config, "write_atomically", fake.write_atomically)
+    assert _enable(config_path)["status"] == "enabled"
+
+
+def test_a_lost_create_reply_does_not_strand_the_retry(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    ws = "agx-0123456789ab"
+    fake.workspaces[ws] = "uid-1"  # created, but the answer never arrived
+    mh._set_entry(
+        cfg,
+        ws,
+        agent=AGENT,
+        ai_peer=AGENT,
+        peer_name="alice",
+        status="pending",
+        create_started=True,
+    )
+    _journal(cfg, mh.ENABLE_OP, mh.ENABLE_PHASES, ["reserved"], peer_name="alice", workspace=ws)
+    assert _enable(config_path)["workspace"] == ws
+
+
+def test_a_re_created_workspace_is_never_touched(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    ws = _enable(config_path, peer_name="alice")["workspace"]
+    fake.workspaces[ws] = "uid-someone-else"  # deleted and re-created under the same name
+    fake.provider = None  # drifted, so enable repairs
+    with pytest.raises(UserError, match="re-created"):
+        _enable(config_path)
+    assert fake.configs[ws]  # untouched by the refused run
+    fake.provider = "honcho"
+    with pytest.raises(UserError, match="re-created by someone else"):
+        _disable(config_path, purge=True)
+    assert ws in fake.workspaces
+
+
+def test_resumed_disable_needs_the_same_purge_flag(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    _enable(config_path, peer_name="alice")
+    _journal(cfg, mh.DISABLE_OP, mh.DISABLE_PHASES, [], workspace=None, purge=True)
+    with pytest.raises(UserError, match="started with --purge"):
+        _disable(config_path)
+
+
+def test_failed_rollback_keeps_the_journal(
+    cfg: AgentsConfig, config_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.foreign_status = 200
+    real = fake.agent
+
+    def agent(cfg: AgentsConfig, a: str, *cmd: str, **k: Any) -> MpResult:
+        if "hermes plugins disable honcho" in " ".join(cmd):
+            return _r(rc=1)  # plugin stays enabled
+        return real(cfg, a, *cmd, **k)
+
+    monkeypatch.setattr(mh, "_agent", agent)
+    with pytest.raises(RuntimeFailure, match="another workspace"):
+        _enable(config_path, peer_name="alice")
+    assert [j.op for j in mh.memory_journals(cfg)] == [mh.ENABLE_OP]
+
+
+def test_default_host_is_refused(
+    config_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = fake.agent
+
+    def agent(cfg: AgentsConfig, a: str, *cmd: str, **k: Any) -> MpResult:
+        res = real(cfg, a, *cmd, **k)
+        if "AGX_INSPECT" in " ".join(cmd):
+            info = json.loads(res.stdout.split("AGX_INSPECT:", 1)[1])
+            info["honcho_json"] = {"block": False, "workspace": None, "default_host": "hermes_work"}
+            return _r("AGX_INSPECT:" + json.dumps(info) + "\n")
+        return res
+
+    monkeypatch.setattr(mh, "_agent", agent)
+    with pytest.raises(UserError, match="defaultHost"):
+        _enable(config_path, peer_name="alice")
+
+
+def test_registry_rejects_unknown_status(cfg: AgentsConfig) -> None:
+    mh.write_registry(
+        cfg, {"version": 1, "workspaces": {"agx-0123456789ab": {"status": "enabeld"}}}
+    )
+    with pytest.raises(UserError, match="unknown status"):
+        mh.read_registry(cfg)
+
+
+def test_disable_a_hand_selected_honcho(cfg: AgentsConfig, config_path: Path, fake: Fake) -> None:
+    fake.provider, fake.plugin_sha, fake.plugin_enabled = "honcho", "x", True
+    fake.block = {"workspace": "theirs"}
+    _disable(config_path)
+    assert fake.provider is None and not fake.plugin_enabled
+    assert fake.block == {"workspace": "theirs"}  # their honcho.json is not agx's to remove
+
+
+def test_probe_name_that_already_exists_is_not_deleted(
+    cfg: AgentsConfig, config_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mh.secrets_mod, "token_hex", lambda n: "a" * (2 * n))
+    fake.workspaces["agx-probe-aaaaaaaaaaaa"] = "uid-foreign"
+    with pytest.raises(RuntimeFailure, match="fresh probe workspace"):
+        _enable(config_path, peer_name="alice")
+    assert fake.workspaces["agx-probe-aaaaaaaaaaaa"] == "uid-foreign"

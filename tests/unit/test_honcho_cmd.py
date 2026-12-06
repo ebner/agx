@@ -88,6 +88,8 @@ class FakeVM:
         self.checker_auth: str | None = None  # None = like the real api
         self.checker_probe_out: str | None = None
         self.api_on_agent_net = True
+        self.internal_net_ok = True
+        self.checker_rm_fails = False
         self.chowned: list[str] = []
         self.calls: list[str] = []
         self._sysid = 7000
@@ -191,6 +193,8 @@ class FakeVM:
         if argv[:2] == ("docker", "stop"):
             self.temp_running.discard(argv[-1])
             return _r()
+        if argv[:2] == ("docker", "rm") and _CHECK_RE.fullmatch(argv[-1]) and self.checker_rm_fails:
+            return _r(rc=1, stderr="Error response from daemon: cannot remove")
         if argv[:2] == ("docker", "rm"):
             self.checkers.discard(argv[-1])
             self.temp_running.discard(argv[-1])
@@ -204,6 +208,12 @@ class FakeVM:
             return _r("/\n")
         if argv[:3] == ("docker", "network", "ls"):
             return _r("net123\n")
+        if (
+            argv[:3] == ("docker", "network", "inspect")
+            and "--format" in argv
+            and "Internal" in argv[-1]
+        ):
+            return _r(("true" if self.internal_net_ok else "false") + " agx-honcho-internal\n")
         if argv[:3] == ("docker", "network", "inspect"):
             return _r("0\n")
         if argv[:3] == ("docker", "network", "rm"):
@@ -1700,3 +1710,71 @@ def test_restore_prompt_names_connected_agents(
     with pytest.raises(UserError, match="aborted"):
         honcho_cmd.restore(generation=gen, config_path=config_path)
     assert "memories of coder go back" in prompts[0]
+
+
+def test_checker_refuses_a_network_that_is_not_internal(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    fake.internal_net_ok = False
+    with pytest.raises(RuntimeFailure, match="not agx's internal Honcho network"):
+        honcho_cmd.upgrade(tag="v3.9.0", config_path=config_path)
+    assert "honcho-api" not in fake.running
+
+
+def test_checker_that_cannot_be_removed_blocks_the_commit(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    fake.checker_rm_fails = True
+    with pytest.raises(RuntimeFailure, match="could not remove the check container"):
+        honcho_cmd.upgrade(tag="v3.9.0", config_path=config_path)
+    assert "failed_upgrade" in honcho_cmd.read_state(cfg)
+    fake.checker_rm_fails = False
+    honcho_cmd.backup(config_path=config_path, emit=False)  # any command sweeps it
+    assert fake.checkers == set()
+
+
+def test_checker_runs_loopback_only_with_production_limits(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    _key(config_path)
+    _up(config_path)
+    fake.calls.clear()
+    honcho_cmd.upgrade(tag="v3.9.0", config_path=config_path)
+    run = next(c for c in fake.calls if c.startswith("docker run -d --name agx-honcho-check-"))
+    assert "--host 127.0.0.1" in run and "--memory 1g" in run and "--pids-limit" in run
+
+
+def test_upgrade_of_a_deployment_without_tokenizer_cache(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    """A deployment from before the cache: the upgrade fetches it before the new
+    fragments (which mount it) are used."""
+    import shutil
+
+    _key(config_path)
+    _up(config_path)
+    shutil.rmtree(honcho_cmd.tokenizer_dir(cfg))
+    fake.tokenizer_cached = False
+    fake.calls.clear()
+    honcho_cmd.upgrade(tag="v3.9.0", config_path=config_path)
+    fetch = next(i for i, c in enumerate(fake.calls) if "import tiktoken" in c and "bridge" in c)
+    migrate = next(i for i, c in enumerate(fake.calls) if "provision_db.py" in c)
+    assert fetch < migrate
+
+
+@pytest.mark.parametrize(
+    "out, problem",
+    [
+        ("AGX_AUTH:401:200:200:401", None),
+        ("AGX_AUTH:401:200:-:-", None),
+        ("AGX_AUTH:401:200:401:401", "refused by its own workspace"),
+        ("AGX_AUTH:401:200:200:200", "accepted by another workspace"),
+    ],
+)
+def test_auth_verdict_workspace_key_controls(out: str, problem: str | None) -> None:
+    got = honcho_cmd.auth_verdict(out)
+    assert (got is None) if problem is None else (problem in (got or ""))

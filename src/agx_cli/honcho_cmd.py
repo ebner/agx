@@ -820,7 +820,7 @@ def probe(cfg: AgentsConfig, service: str) -> list[str]:
 # positive control: a 401 from a broken server proves nothing). Read-only on
 # purpose: a write probe on a server with auth accidentally off creates data.
 AUTH_CHECK: Final = (
-    "import datetime,urllib.request,urllib.error\n"
+    "import datetime,json,urllib.request,urllib.error\n"
     "from src.security import JWTParams, create_jwt\n"
     "def call(tok):\n"
     " h={'Content-Type':'application/json'}\n"
@@ -829,21 +829,44 @@ AUTH_CHECK: Final = (
     "method='POST')\n"
     " try:\n  return urllib.request.urlopen(r,timeout=10).status\n"
     " except urllib.error.HTTPError as e:\n  return e.code\n"
+    "def call_ws(ws,tok):\n"
+    " r=urllib.request.Request('http://127.0.0.1:8000/v3/workspaces/%s/peers/list'%ws,"
+    "data=b'{}',headers={'Content-Type':'application/json','Authorization':'Bearer '+tok},"
+    "method='POST')\n"
+    " try:\n  return urllib.request.urlopen(r,timeout=10).status\n"
+    " except urllib.error.HTTPError as e:\n  return e.code\n"
     "exp=datetime.datetime.now(datetime.UTC)+datetime.timedelta(minutes=2)\n"
-    "print('AGX_AUTH:%s:%s'%(call(None),call(create_jwt(JWTParams(ad=True,exp=exp)))))\n"
+    "adm=create_jwt(JWTParams(ad=True,exp=exp))\n"
+    "anon,admin=call(None),call(adm)\n"
+    "own=foreign='-'\n"
+    "try:\n"
+    " r=urllib.request.Request('http://127.0.0.1:8000/v3/workspaces/list',data=b'{}',"
+    "headers={'Content-Type':'application/json','Authorization':'Bearer '+adm},method='POST')\n"
+    " items=json.loads(urllib.request.urlopen(r,timeout=10).read()).get('items') or []\n"
+    "except Exception:\n items=[]\n"
+    "if items:\n"
+    " ws=items[0]['id']\n"
+    " key=create_jwt(JWTParams(w=ws,exp=exp))\n"
+    " own=call_ws(ws,key)\n"
+    " foreign=call_ws('agx-no-such-workspace-0',key)\n"
+    "print('AGX_AUTH:%s:%s:%s:%s'%(anon,admin,own,foreign))\n"
 )
 
 
 def auth_verdict(stdout: str) -> str | None:
     """None when auth is enforced, else what is wrong."""
-    m = re.search(r"AGX_AUTH:(\d+):(\d+)", stdout or "")
+    m = re.search(r"AGX_AUTH:(\d+):(\d+)(?::(\d+|-):(\d+|-))?", stdout or "")
     if not m:
         return "the authentication check did not run"
-    anon, admin = m.groups()
+    anon, admin, own, foreign = m.groups()
     if anon not in ("401", "403"):
         return f"an unauthenticated request was answered with {anon}"
     if admin != "200":
         return f"an admin request was answered with {admin} (positive control failed)"
+    if own not in (None, "-") and own != "200":
+        return f"a workspace key was refused by its own workspace ({own})"
+    if foreign not in (None, "-") and foreign not in ("401", "403"):
+        return f"a workspace key was accepted by another workspace ({foreign})"
     return None
 
 
@@ -946,7 +969,23 @@ def _internal_network(cfg: AgentsConfig) -> str:
     match = [n for n in names if n.endswith("_" + compose.HONCHO_NETWORK)]
     if len(match) != 1:
         raise RuntimeFailure(f"could not identify Honcho's internal network among {names}")
-    return str(match[0])
+    net = str(match[0])
+    res = _need(
+        _vm(
+            cfg,
+            "docker",
+            "network",
+            "inspect",
+            net,
+            "--format",
+            '{{.Internal}} {{index .Labels "com.docker.compose.network"}}',
+        ),
+        "inspecting Honcho's internal network",
+    )
+    internal, key = [*(res.stdout or "").split(), "", ""][:2]
+    if internal != "true" or key != compose.HONCHO_NETWORK:
+        raise RuntimeFailure(f"{net} is not agx's internal Honcho network; refusing to use it")
+    return net
 
 
 def api_reachable_for_agents(cfg: AgentsConfig) -> bool | None:
@@ -991,6 +1030,11 @@ def _check_in_checker(cfg: AgentsConfig, image: str, files: dict[str, str]) -> N
                 _internal_network(cfg),
                 "--label",
                 CHECKER_LABEL,
+                # the production limits: a version that only fits without them fails here
+                "--memory",
+                "1g",
+                "--pids-limit",
+                str(cfg.defaults.agent_pids_limit),
                 "--env-file",
                 _vm_path(cfg, sd / files["api_env"]),
                 "-e",
@@ -1007,7 +1051,7 @@ def _check_in_checker(cfg: AgentsConfig, image: str, files: dict[str, str]) -> N
                 image,
                 "run",
                 "--host",
-                "0.0.0.0",
+                "127.0.0.1",  # its own loopback only: every check runs via docker exec
                 "--workers",
                 "1",
                 "src/main.py",
@@ -1054,7 +1098,18 @@ def _check_in_checker(cfg: AgentsConfig, image: str, files: dict[str, str]) -> N
         if problem:
             raise RuntimeFailure(f"the new version's authentication check failed: {problem}")
     finally:
-        _vm(cfg, "docker", "rm", "-f", name)
+        removed = _vm(cfg, "docker", "rm", "-f", name).returncode == 0
+    if not removed:
+        # an extra api against the live database must not outlive the upgrade
+        raise RuntimeFailure(f"could not remove the check container {name}; not committing")
+
+
+def _remove_checkers(cfg: AgentsConfig) -> None:
+    for cid in (
+        _vm(cfg, "docker", "ps", "-aq", "--filter", f"label={CHECKER_LABEL}").stdout or ""
+    ).split():
+        ui.warn("honcho: removing a leftover check container from an interrupted upgrade")
+        _need(_vm(cfg, "docker", "rm", "-f", cid), "removing a leftover check container")
 
 
 def _wait_checker_healthy(cfg: AgentsConfig, name: str) -> None:
@@ -1165,6 +1220,7 @@ def recover_pending(cfg: AgentsConfig) -> None:
     - up and destroy: left alone, they resume.
     """
     _sweep_partials(cfg)
+    _remove_checkers(cfg)  # always: a checker can outlive its journal
     journals = honcho_journals(cfg)
     if journals:
         _remove_oneoffs(cfg)
@@ -1201,10 +1257,6 @@ def _remove_oneoffs(cfg: AgentsConfig) -> None:
         ),
         "listing one-off containers",
     )
-    checkers = _vm(cfg, "docker", "ps", "-aq", "--filter", f"label={CHECKER_LABEL}")
-    for cid in (checkers.stdout or "").split():
-        ui.warn("honcho: removing a leftover check container from an interrupted upgrade")
-        _need(_vm(cfg, "docker", "rm", "-f", cid), "removing a leftover check container")
     ids = (res.stdout or "").split()
     for cid in ids:
         svc = (
@@ -2231,6 +2283,9 @@ def upgrade(
             gen = backup_locked(cfg, kind="pre-upgrade", scratch=True)["generation"]
             journal.meta["gen"] = gen
             journal.advance("backed_up")
+            # the new fragments mount the tokenizer cache; a deployment from before
+            # the cache existed must get it before any container of the new image runs
+            ensure_tokenizer_cache(cfg, new["app"])
             state = read_state(cfg)
             state["upgrading"] = {"generation": gen, "old_images": old, "new_images": new}
             write_state(cfg, state)
