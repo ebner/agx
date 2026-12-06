@@ -160,8 +160,9 @@ disconnected.
   start; there agx removes the key right after unpacking and restarts the agent.
 - **`agx honcho restore`** (or `destroy --force` followed by `up`) can lose a connected agent's
   workspace. `up` re-creates a missing one with its instructions and warns: what Honcho knew from
-  that agent since the backup is gone. A workspace that is there stays exactly as it is; one that
-  someone else re-created is reported, never taken over.
+  that agent since the backup is gone. A workspace that is there stays exactly as it is. If the
+  agent re-created it without instructions in the seconds before agx got to it, agx sets them
+  again; one re-created with other instructions is reported, never taken over.
 
 ### Workspaces of disconnected or removed agents
 

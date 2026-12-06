@@ -1476,3 +1476,32 @@ def test_create_reuse_data_checks_for_a_stray_honcho_key_before_up(
     )
     create(name="coder", agent_type="hermes", reuse_data=True, config_path=saved_config)
     assert order[:2] == ["defuse", "up"]
+
+
+def test_rename_resumes_after_its_compose_write(
+    cfg: AgentsConfig, saved_config: Path, stub_runners
+) -> None:
+    """Killed after the compose write: the old service name is gone, the
+    journal names the destination; running rename again finishes it."""
+    from agx_cli.agents_cmd import rename
+    from agx_cli.journal import Journal
+
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    j = Journal.begin(
+        cfg.paths.host_data_dir,
+        "rename",
+        "coder",
+        ["dir_renamed", "compose_updated", "container_recreated"],
+        meta={"new_name": "coder2", "agent_type": "hermes"},
+    )
+    (cfg.paths.host_data_dir / "coder").rename(cfg.paths.host_data_dir / "coder2")
+    compose_file = cfg.paths.host_data_dir / "docker-compose.yml"
+    doc = compose.load_compose(compose_file)
+    doc["services"]["hermes-coder2"] = doc["services"].pop("hermes-coder")
+    compose_file.write_text(compose.dump_compose(doc))
+    j.advance("dir_renamed")
+    j.advance("compose_updated")
+    with pytest.raises(UserError, match="pending"):
+        rename("coder", "personal", yes=True, config_path=saved_config)
+    rename("coder", "coder2", yes=True, config_path=saved_config)
+    assert Journal.find_resumable(cfg.paths.host_data_dir, "rename", "coder") is None

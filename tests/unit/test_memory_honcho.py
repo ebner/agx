@@ -200,7 +200,14 @@ class Fake:
             out = {"status": 200, "uid": self.workspaces[ws], "configuration": self.configs[ws]}
             return _r("AGX_WS:" + json.dumps(out) + "\n")
         if "AGX_LIST" in script:
-            return _r("AGX_LIST:" + json.dumps(self.workspaces) + "\n")
+            bare = [
+                w
+                for w in self.workspaces
+                if not (self.configs.get(w) or {}).get("custom_instructions")
+            ]
+            return _r(
+                "AGX_BARE:" + json.dumps(bare) + "\nAGX_LIST:" + json.dumps(self.workspaces) + "\n"
+            )
         if "AGX_PROBE" in script:
             ws = ast.literal_eval(script.split("ws = ", 1)[1].split("\n", 1)[0])
             existed = ws in self.workspaces
@@ -1287,3 +1294,17 @@ def test_reconcile_names_a_deleted_workspace(
     msg = mh.reconcile(cfg, AGENT)
     assert msg and "no longer has" in msg and "purged" in msg and ws in msg
     assert fake.provider is None and fake.block is None
+
+
+def test_ensure_workspaces_takes_back_a_bare_recreation(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    """After a restore the agent's plugin re-created its workspace (same id,
+    new uid, no instructions) before agx's repair ran."""
+    ws = _enable(config_path, peer_name="alice")["workspace"]
+    fake.workspaces[ws] = "uid-recreated"
+    fake.configs[ws] = {}
+    notes = mh.ensure_workspaces(cfg)
+    assert notes and "already re-created it" in notes[0]
+    assert fake.configs[ws]["custom_instructions"] == mh.LANGUAGE_INSTRUCTIONS
+    assert mh.read_registry(cfg)["workspaces"][ws]["uid"] == "uid-recreated"

@@ -1371,13 +1371,26 @@ def ensure_workspaces(cfg: AgentsConfig) -> list[str]:
     ]
     if not entries:
         return []
-    live = _live_workspaces(cfg)
-    if live is None:
+    found = _live_workspaces_detail(cfg)
+    if found is None:
         raise RuntimeFailure("could not list Honcho's workspaces")
+    live, bare = found
     notes: list[str] = []
     for ws, e in entries:
         try:
             if ws in live and live[ws] == e.get("uid"):
+                continue
+            if ws in live and ws in bare:
+                # re-created without instructions in the moments before this repair:
+                # only the agent's own key (or the admin) can create this id, so it
+                # is the agent's plugin; give it its instructions back
+                out = _api_workspace(cfg, ws, must_be_new=False, expect_uid=live[ws])
+                _set_entry(cfg, ws, uid=out["uid"])
+                notes.append(
+                    f"{e.get('agent')!r}'s Honcho workspace {ws} was missing and the agent had "
+                    "already re-created it without instructions; agx set them again. What Honcho "
+                    "knew from that agent since the restored backup is gone"
+                )
                 continue
             if ws in live:
                 notes.append(
@@ -1403,7 +1416,7 @@ def ensure_workspaces(cfg: AgentsConfig) -> list[str]:
 API_LIST: Final = (
     _API_PRELUDE
     + r"""
-tok, page, out = admin(), 1, {}
+tok, page, out, bare = admin(), 1, {}, []
 while True:
     st, data = call("POST", "/v3/workspaces/list?page=%d&size=100" % page, {}, tok)
     if st != 200 or not isinstance(data, dict):
@@ -1411,9 +1424,12 @@ while True:
     items = data.get("items") or []
     for i in items:
         out[i.get("id")] = i.get("uid")
+        if not ((i.get("configuration") or {}).get("custom_instructions")):
+            bare.append(i.get("id"))
     if len(items) < 100:
         break
     page += 1
+print("AGX_BARE:" + json.dumps(bare))
 print("AGX_LIST:" + json.dumps(out))
 """
 )
@@ -1421,13 +1437,20 @@ print("AGX_LIST:" + json.dumps(out))
 
 def _live_workspaces(cfg: AgentsConfig) -> dict[str, str] | None:
     """Honcho's workspaces (id -> uid), or None when Honcho isn't reachable."""
+    found = _live_workspaces_detail(cfg)
+    return found[0] if found else None
+
+
+def _live_workspaces_detail(cfg: AgentsConfig) -> tuple[dict[str, str], set[str]] | None:
+    """(id -> uid, ids without instructions), or None when Honcho isn't reachable."""
     try:
         res = _api(cfg, API_LIST)
         _api_error(res)
         out = _marker(res, "AGX_LIST")
+        bare = _marker(res, "AGX_BARE")
     except (RuntimeFailure, UserError):
         return None
-    return {str(k): str(v) for k, v in out.items()}
+    return {str(k): str(v) for k, v in out.items()}, {str(b) for b in bare}
 
 
 def workspaces_list(cfg: AgentsConfig) -> list[dict[str, Any]]:
