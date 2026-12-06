@@ -881,7 +881,9 @@ def rebuild(
                     )
                 # Use the most recent one.
                 ui.progress(f"importing {name!r} from {archives[-1].name}...")
-                export_cmd.import_archive(name, archives[-1], config_path=config_path, emit=False)
+                export_cmd.import_archive(
+                    name, archives[-1], config_path=config_path, emit=False, lock_held=True
+                )
             journal.advance("state_restored")
 
         if not journal.is_phase_done("honcho_reattached"):

@@ -37,8 +37,16 @@ def _resolve_service(cfg: AgentsConfig, name: str) -> tuple[str, str]:
 
 def start(name: str, *, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> None:
     cfg = cfg_mod.load(config_path)
-    svc, _ = _resolve_service(cfg, name)
+    svc, agent_type = _resolve_service(cfg, name)
     compose_runner.start(cfg, svc)
+    if agent_type == "hermes":
+        # files imported while it was stopped may carry Honcho settings agx's
+        # record disagrees with (cheap no-op when agx manages no Honcho workspace)
+        from agx_cli.memory import honcho as memory_honcho
+
+        if memory_honcho.registry_path(cfg).exists():
+            with compose.acquire_lock(cfg.paths.host_data_dir):
+                memory_honcho.reconcile_best_effort(cfg, name)
     ui.emit({"name": name, "status": "started"}, human=f"{name}: started")
 
 
@@ -197,7 +205,7 @@ def doctor(
         _check_codex_auth(cfg, report)
         _check_arm64_emulation(cfg, report)
         _check_firecrawl_running(cfg, report)
-        _check_honcho(cfg, report)
+        _check_honcho(cfg, report, target)
         _check_inference_health(cfg, report)
         _check_tailscale(cfg, report)
         _check_access_views(cfg, report)
@@ -1564,7 +1572,7 @@ def _check_tailscale(cfg: AgentsConfig, report: DoctorReport) -> None:
         report.add("tailscale", "warn", f"{detail} — `agx tailscale up` to (re)connect")
 
 
-def _check_honcho(cfg: AgentsConfig, report: DoctorReport) -> None:
+def _check_honcho(cfg: AgentsConfig, report: DoctorReport, target: str | None = None) -> None:
     """Honcho memory server (opt-in; see honcho_cmd.doctor_rows). Warn-only."""
     from agx_cli import honcho_cmd
 
@@ -1572,7 +1580,7 @@ def _check_honcho(cfg: AgentsConfig, report: DoctorReport) -> None:
         report.add(name, status, detail)
     from agx_cli.memory import honcho as memory_honcho
 
-    for name, status, detail in memory_honcho.doctor_rows(cfg):
+    for name, status, detail in memory_honcho.doctor_rows(cfg, target):
         report.add(name, status, detail)
 
 

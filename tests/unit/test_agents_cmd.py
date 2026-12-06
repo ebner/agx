@@ -1407,12 +1407,13 @@ def test_remove_releases_the_workspace_before_deleting_the_data(
     monkeypatch.setattr(
         memory_honcho,
         "release_on_remove",
-        lambda cfg, name, choice, keep_data: seen.append(
-            (choice, keep_data, (cfg.paths.host_data_dir / name).exists())
+        lambda cfg, name, choice, ws, keep_data: seen.append(
+            (choice, ws, keep_data, (cfg.paths.host_data_dir / name).exists())
         ),
     )
-    remove("coder", yes=True, memory_choice="purge", config_path=saved_config)
-    assert seen == [("purge", False, True)]  # data still there when the workspace goes
+    remove("coder", yes=True, purge_memory=True, config_path=saved_config)
+    # the approved workspace, and the data still there when it goes
+    assert seen == [("purge", "agx-0123456789ab", False, True)]
     assert not (cfg.paths.host_data_dir / "coder").exists()
 
 
@@ -1426,3 +1427,38 @@ def test_rename_hands_a_connected_agents_workspace_over(
     ws = _connect_to_honcho(cfg)
     rename("coder", "coder2", yes=True, config_path=saved_config)
     assert memory_honcho.read_registry(cfg)["workspaces"][ws]["agent"] == "coder2"
+
+
+def test_keep_data_and_purge_memory_exclude_each_other(
+    cfg: AgentsConfig, saved_config: Path, stub_runners
+) -> None:
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    _connect_to_honcho(cfg)
+    with pytest.raises(UserError, match="--keep-data keeps"):
+        remove("coder", yes=True, delete_data=False, purge_memory=True, config_path=saved_config)
+
+
+def test_a_resumed_remove_keeps_its_choices(
+    cfg: AgentsConfig, saved_config: Path, stub_runners
+) -> None:
+    from agx_cli.agents_cmd import REMOVE_PHASES
+    from agx_cli.journal import Journal
+
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    _connect_to_honcho(cfg)
+    Journal.begin(
+        cfg.paths.host_data_dir,
+        "remove",
+        "coder",
+        REMOVE_PHASES,
+        meta={
+            "agent_type": "hermes",
+            "memory_choice": "keep",
+            "memory_ws": "agx-0123456789ab",
+            "delete_data": False,
+        },
+    )
+    with pytest.raises(UserError, match="same --keep-data"):
+        remove("coder", yes=True, config_path=saved_config)
+    with pytest.raises(UserError, match="--keep-memory"):
+        remove("coder", yes=True, delete_data=False, purge_memory=True, config_path=saved_config)

@@ -144,17 +144,19 @@ disconnected.
 - **`agx remove`** asks separately whether to delete the agent's Honcho workspace too (backups in
   `backups/honcho/` keep it). `--purge-memory` deletes it and `--keep-memory` keeps it without
   asking; with `--yes` or `--json` one of them is required, so a script never deletes memories by
-  accident. With `--keep-data` the workspace is kept, and `agx create --reuse-data` followed by
-  `agx memory enable honcho` reconnects it.
-- **`agx import`, `agx rollback` and `agx create --reuse-data`** can bring back files from another
-  time. agx's record wins: Honcho settings that agx wrote but no longer recognises (an old key,
+  accident. With `--keep-data` the workspace is kept (so `--purge-memory` is refused with it), and
+  `agx create --reuse-data` followed by `agx memory enable honcho` reconnects it. An interrupted
+  remove continues with the choices it started with.
+- **`agx import`, `agx rollback`, `agx create --reuse-data` and `agx start`** can bring back files
+  from another time. agx's record wins: Honcho settings that agx wrote but no longer recognises (an old key,
   another agent's workspace) are removed and the agent falls back to built-in memory; an agent agx
   still lists as connected whose restored files lost the connection is marked disconnected, and
   `agx memory enable honcho <agent>` reconnects it to the same workspace. Honcho settings you made
   by hand are left alone. agx says what it changed.
 - **`agx honcho restore`** (or `destroy --force` followed by `up`) can lose a connected agent's
-  workspace. `up` re-creates it with its instructions and warns: what Honcho knew from that agent
-  since the backup is gone.
+  workspace. `up` re-creates a missing one with its instructions and warns: what Honcho knew from
+  that agent since the backup is gone. A workspace that is there stays exactly as it is; one that
+  someone else re-created is reported, never taken over.
 
 ### Workspaces of disconnected or removed agents
 
@@ -164,7 +166,9 @@ agx honcho workspaces purge agx-0123456789ab    # delete it in Honcho (asks firs
 agx honcho workspaces forget agx-0123456789ab   # drop agx's record of one that is gone or replaced
 ```
 
-A connected agent's workspace can't be purged here; use `agx memory disable <agent> --purge`.
+A connected agent's workspace can't be purged here; use `agx memory disable <agent> --purge`. agx
+only deletes a workspace whose identity it recorded, and checks that identity again before every
+deletion step.
 An agent that uses another memory backend needs `--replace`; `disable` later returns it to built-in
 memory and prints the command to turn its previous backend back on.
 

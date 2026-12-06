@@ -88,6 +88,13 @@ class Fake:
             self.calls.append("plugin-disable")
             self.plugin_enabled = False
             return _r()
+        if "AGX_URL" in text:
+            b = self.block or {}
+            return _r(
+                "AGX_URL:"
+                + json.dumps({"base_url": b.get("baseUrl"), "schema": b.get("schemaVersion")})
+                + "\n"
+            )
         if "AGX_VERIFY" in text:
             self.calls.append("verify")
             b = self.block or {}
@@ -181,7 +188,9 @@ class Fake:
             )
             ws = p["workspace"]
             self.calls.append("delete " + ws)
-            if ws in self.workspaces and p.get("uid") and self.workspaces[ws] != p["uid"]:
+            if ws in self.workspaces and not p.get("uid"):
+                return _r('AGX_DEL:{"error": "no uid"}\n')
+            if ws in self.workspaces and self.workspaces[ws] != p["uid"]:
                 return _r('AGX_DEL:{"error": "replaced"}\n')
             self.workspaces.pop(ws, None)
             return _r('AGX_DEL:{"gone": true}\n')
@@ -901,7 +910,7 @@ def test_release_on_remove(
     gone: bool,
 ) -> None:
     ws = _enable(config_path, peer_name="alice")["workspace"]
-    mh.release_on_remove(cfg, AGENT, choice, keep_data=keep_data)
+    mh.release_on_remove(cfg, AGENT, choice, ws, keep_data=keep_data)
     assert mh.read_registry(cfg)["workspaces"][ws]["status"] == status
     assert (ws not in fake.workspaces) is gone
 
@@ -931,7 +940,7 @@ def test_workspaces_list_purge_forget(cfg: AgentsConfig, config_path: Path, fake
     assert rows[0]["workspace"] == ws and rows[0]["in_honcho"] == "present"
     with pytest.raises(UserError, match="connected agent"):
         mh.workspaces_purge(cfg, ws)
-    mh.release_on_remove(cfg, AGENT, "keep", keep_data=False)
+    mh.release_on_remove(cfg, AGENT, "keep", ws, keep_data=False)
     with pytest.raises(UserError, match="still holds the data"):
         mh.workspaces_forget(cfg, ws)
     mh.workspaces_purge(cfg, ws)
@@ -950,3 +959,132 @@ def test_doctor_rows(cfg: AgentsConfig, config_path: Path, fake: Fake) -> None:
     (row,) = mh.doctor_rows(cfg)
     assert row[1] == "warn" and "memory.provider" in row[2] and "repairs it" in row[2]
     assert "alice" not in row[2]  # no peer names in doctor output (it is mailed)
+
+
+# ---------------------------------------------------------------- C2 Codex review fixes
+
+
+def test_an_interrupted_purge_is_finished_not_skipped(
+    cfg: AgentsConfig, config_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = _enable(config_path, peer_name="alice")["workspace"]
+    real = fake.api
+
+    def failing(cfg: AgentsConfig, script: str) -> MpResult:
+        if "AGX_DEL" in script:
+            return _r('AGX_DEL:{"error": "delete 500"}\n')
+        return real(cfg, script)
+
+    monkeypatch.setattr(mh, "_api", failing)
+    with pytest.raises(RuntimeFailure):
+        mh.release_on_remove(cfg, AGENT, "purge", ws, keep_data=False)
+    assert mh.read_registry(cfg)["workspaces"][ws]["status"] == "purge-pending"
+    monkeypatch.setattr(mh, "_api", real)
+    mh.release_on_remove(cfg, AGENT, "purge", ws, keep_data=False)  # the remove's retry
+    assert ws not in fake.workspaces
+    assert mh.read_registry(cfg)["workspaces"][ws]["status"] == "purged"
+
+
+def test_remove_only_purges_the_approved_workspace(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    ws = _enable(config_path, peer_name="alice")["workspace"]
+    mh.release_on_remove(cfg, AGENT, "purge", "agx-ffffffffffff", keep_data=False)
+    assert ws in fake.workspaces  # approved another workspace: this one is only released
+    assert mh.read_registry(cfg)["workspaces"][ws]["status"] == "removed"
+
+
+def test_a_workspace_without_recorded_identity_is_never_deleted(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    ws = "agx-0123456789ab"
+    fake.workspaces[ws] = "uid-x"
+    mh._set_entry(cfg, ws, agent=AGENT, status="removed")  # no uid recorded
+    with pytest.raises(UserError, match="never recorded the identity"):
+        mh.workspaces_purge(cfg, ws)
+    assert ws in fake.workspaces
+
+
+def test_rename_into_a_name_with_an_old_detached_workspace(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    ws = _enable(config_path, peer_name="alice")["workspace"]
+    mh._set_entry(cfg, "agx-aaaaaaaaaaaa", agent="coder2", status="detached")
+    mh.rename_agent(cfg, AGENT, "coder2")
+    assert mh.live_entry(cfg, "coder2")[0] == ws  # type: ignore[index]
+    assert mh.read_registry(cfg)["workspaces"]["agx-aaaaaaaaaaaa"]["status"] == "removed"
+
+
+def test_reconcile_leaves_a_hand_made_setup_running(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    ws = _enable(config_path, peer_name="alice")["workspace"]
+    fake.block = {"workspace": "my-own", "apiKey": "k", "baseUrl": "http://h"}
+    fake.calls.clear()
+    assert mh.reconcile(cfg, AGENT) is None
+    assert fake.provider == "honcho" and fake.plugin_enabled and "restart" not in fake.calls
+    assert mh.read_registry(cfg)["workspaces"][ws]["status"] == "detached"
+
+
+def test_reconcile_keeps_another_selected_backend(cfg: AgentsConfig, fake: Fake) -> None:
+    fake.block = {"workspace": "agx-ffffffffffff", "apiKey": "eyJx.y.z"}
+    fake.provider, fake.plugin_enabled = "holographic", True
+    msg = mh.reconcile(cfg, AGENT)
+    assert msg and fake.provider == "holographic" and fake.block is None and not fake.plugin_enabled
+
+
+def test_reconcile_leaves_malformed_json_alone(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    _enable(config_path, peer_name="alice")
+    fake.malformed = True
+    msg = mh.reconcile(cfg, AGENT)
+    assert msg and "not valid JSON" in msg and fake.provider == "honcho"
+
+
+def test_ensure_workspaces_never_overwrites_or_adopts(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    ws = _enable(config_path, peer_name="alice")["workspace"]
+    fake.configs[ws] = {"custom_instructions": "my own"}
+    assert mh.ensure_workspaces(cfg) == []
+    assert fake.configs[ws] == {"custom_instructions": "my own"}  # untouched
+    fake.workspaces[ws] = "uid-someone-else"
+    notes = mh.ensure_workspaces(cfg)
+    assert notes and "another identity" in notes[0]
+    assert mh.read_registry(cfg)["workspaces"][ws]["uid"] != "uid-someone-else"
+
+
+def test_forget_checks_honcho_even_for_purged(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    ws = _enable(config_path, peer_name="alice")["workspace"]
+    uid = fake.workspaces[ws]
+    _disable(config_path, purge=True)
+    fake.workspaces[ws] = uid  # a restore brought it back
+    with pytest.raises(UserError, match="still holds the data"):
+        mh.workspaces_forget(cfg, ws)
+
+
+def test_doctor_never_sends_the_key_elsewhere(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    _enable(config_path, peer_name="alice")
+    assert fake.block is not None
+    fake.block["baseUrl"] = "http://evil.example.com"
+    fake.calls.clear()
+    (row,) = mh.doctor_rows(cfg)
+    assert row[1] == "warn" and "somewhere other" in row[2]
+    assert "verify" not in fake.calls
+
+
+def test_doctor_rows_follow_the_target(cfg: AgentsConfig, config_path: Path, fake: Fake) -> None:
+    _enable(config_path, peer_name="alice")
+    assert mh.doctor_rows(cfg, target="someone-else") == []
+
+
+def test_redaction_covers_opaque_bearer_tokens() -> None:
+    from agx_cli import ui
+
+    out = ui.redact_secrets("Authorization: Bearer abcd1234efgh5678 failed; api_key=zzzzzzzz9")
+    assert "abcd1234efgh5678" not in out and "zzzzzzzz9" not in out

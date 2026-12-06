@@ -107,10 +107,13 @@ def write_registry(cfg: AgentsConfig, reg: dict[str, Any]) -> None:
 
 
 def entry_for(reg: dict[str, Any], agent: str) -> tuple[str, dict[str, Any]] | None:
-    """The agent's live (not tombstoned/purged) workspace entry."""
-    for ws, e in reg["workspaces"].items():
-        if e.get("agent") == agent and e.get("status") in ("pending", "enabled", "detached"):
-            return ws, e
+    """The agent's workspace entry: a connected one first, else a detached
+    (reconnectable) one. Removed, purged and purge-pending entries don't
+    belong to a (new) agent of that name."""
+    for wanted in (("pending", "enabled"), ("detached",)):
+        for ws, e in reg["workspaces"].items():
+            if e.get("agent") == agent and e.get("status") in wanted:
+                return ws, e
     return None
 
 
@@ -271,8 +274,10 @@ try:  # the plugin also reads the profile's .env (Hermes' secret scope)
 except FileNotFoundError:
     pass
 out["env"] = sorted(names)
-h = subprocess.run(["hermes", "plugins", "install", "--help"], capture_output=True, text=True)
-out["installer_ok"] = "--ref" in h.stdout and "--no-enable" in h.stdout
+import sys
+if len(sys.argv) > 1 and json.loads(sys.argv[1]).get("installer"):
+    h = subprocess.run(["hermes", "plugins", "install", "--help"], capture_output=True, text=True)
+    out["installer_ok"] = "--ref" in h.stdout and "--no-enable" in h.stdout
 print("AGX_INSPECT:" + json.dumps(out))
 """
 
@@ -352,6 +357,13 @@ else:
 print("AGX_HJ:" + json.dumps({"ok": True}))
 """
 
+# The block's endpoint and schema, read without making any request.
+AGENT_INSPECT_URL: Final = r"""
+import json
+b = json.load(open("/opt/data/honcho.json"))["hosts"]["hermes"]
+print("AGX_URL:" + json.dumps({"base_url": b.get("baseUrl"), "schema": b.get("schemaVersion")}))
+"""
+
 # From the agent, with the key from honcho.json in-process (never printed):
 # own workspace readable, anonymous refused, a foreign workspace refused.
 AGENT_VERIFY: Final = r"""
@@ -368,7 +380,7 @@ def call(ws, tok):
         h["Authorization"] = "Bearer " + tok
     r = urllib.request.Request(b["baseUrl"] + "/v3/workspaces/%s/peers/list" % ws, data=b"{}", headers=h, method="POST")
     try:
-        return opener.open(r, timeout=15).status
+        return opener.open(r, timeout=P.get("timeout", 15)).status
     except urllib.error.HTTPError as e:
         return e.code
     except Exception as e:
@@ -461,11 +473,19 @@ ws, uid = P["workspace"], P.get("uid")
 item = find_workspace(ws)
 if item is None:
     print("AGX_DEL:" + json.dumps({"gone": True})); raise SystemExit(0)
-if uid and item.get("uid") != uid:
+if not uid:
+    print("AGX_DEL:" + json.dumps({"error": "no uid"})); raise SystemExit(0)
+if item.get("uid") != uid:
     print("AGX_DEL:" + json.dumps({"error": "replaced"})); raise SystemExit(0)
+def still_ours():
+    # Honcho deletes by name: re-check the immutable uid before every delete
+    i = find_workspace(ws)
+    return i is not None and i.get("uid") == uid
 key = create_jwt(JWTParams(w=ws))
 for attempt in range(10):
     for _ in range(60):
+        if not still_ours():
+            print("AGX_DEL:" + json.dumps({"error": "replaced"})); raise SystemExit(0)
         st, page = call("POST", "/v3/workspaces/%s/sessions/list?size=100" % ws, {}, key)
         if st != 200 or not isinstance(page, dict):
             print("AGX_DEL:" + json.dumps({"error": "sessions list %s" % st})); raise SystemExit(0)
@@ -476,6 +496,8 @@ for attempt in range(10):
             st, _ = call("DELETE", "/v3/workspaces/%s/sessions/%s" % (ws, s["id"]), None, key)
             if st not in (202, 404):
                 print("AGX_DEL:" + json.dumps({"error": "session delete %s" % st})); raise SystemExit(0)
+    if not still_ours():
+        print("AGX_DEL:" + json.dumps({"error": "replaced"})); raise SystemExit(0)
     st, _ = call("DELETE", "/v3/workspaces/" + ws, None, key)
     if st in (202, 404):
         break
@@ -538,6 +560,11 @@ def _api_delete_workspace(cfg: AgentsConfig, ws: str, uid: str | None) -> None:
     out = _marker(res, "AGX_DEL")
     if out.get("error") == "replaced":
         raise UserError(f"workspace {ws} was re-created by someone else; agx won't delete it")
+    if out.get("error") == "no uid":
+        raise UserError(
+            f"agx never recorded the identity of workspace {ws}, so it won't delete it; "
+            f"`agx honcho workspaces forget {ws}` drops the record"
+        )
     if out.get("error"):
         raise RuntimeFailure(f"deleting Honcho workspace {ws} failed ({out['error']})")
     if not out.get("gone"):
@@ -547,8 +574,11 @@ def _api_delete_workspace(cfg: AgentsConfig, ws: str, uid: str | None) -> None:
 # ---------------------------------------------------------------- inspection
 
 
-def inspect_agent(cfg: AgentsConfig, agent: str) -> dict[str, Any]:
-    out = _marker(_agent(cfg, agent, _AGENT_PY, "-c", AGENT_INSPECT), "AGX_INSPECT")
+def inspect_agent(cfg: AgentsConfig, agent: str, *, installer: bool = False) -> dict[str, Any]:
+    out = _marker(
+        _agent(cfg, agent, _AGENT_PY, "-c", AGENT_INSPECT, json.dumps({"installer": installer})),
+        "AGX_INSPECT",
+    )
     if not isinstance(out, dict):
         raise RuntimeFailure("unexpected inspection result")
     return out
@@ -646,7 +676,7 @@ def _preflight(
         )
     if honcho_cmd.api_reachable_for_agents(cfg) is not True:
         raise UserError("honcho-api is not reachable for agents: `agx honcho up` first")
-    info = inspect_agent(cfg, agent)
+    info = inspect_agent(cfg, agent, installer=True)
     if not info.get("installer_ok"):
         raise UserError(
             "this Hermes version's plugin installer lacks --ref/--no-enable; upgrade the agent first"
@@ -726,8 +756,14 @@ def enable(
         info = inspect_agent(cfg, agent)
         hj = info.get("honcho_json") or {}
         if info.get("provider") == NAME and hj.get("workspace") == found[0]:
-            ui.info(f"{agent!r} is already connected to Honcho (workspace {found[0]})")
-            return {"workspace": found[0], "status": "enabled", "changed": False}
+            res = _agent(cfg, agent, _AGENT_PY, "-c", AGENT_VERIFY, json.dumps({"timeout": 5}))
+            try:
+                own = _marker(res, "AGX_VERIFY").get("own")
+            except RuntimeFailure:
+                own = None
+            if own == 200:
+                ui.info(f"{agent!r} is already connected to Honcho (workspace {found[0]})")
+                return {"workspace": found[0], "status": "enabled", "changed": False}
         ui.warn(f"{agent!r}'s Honcho settings drifted from what agx set up; repairing them")
     pre = _preflight(cfg, agent, replace=replace, journal=journal)
 
@@ -1147,42 +1183,61 @@ def _strip_agent(cfg: AgentsConfig, agent: str, *, keep: str | None, deselect: b
     if not out.get("ok"):
         raise RuntimeFailure(f"removing stray Honcho settings failed ({out.get('error')})")
     _agent(cfg, agent, "sh", "-c", "hermes plugins disable honcho </dev/null")
-    _restart_and_check(cfg, agent, expect=None)
+    if deselect:
+        _restart_and_check(cfg, agent, expect=None)
+    else:  # another backend stays selected: only reload
+        res = compose_runner.restart(cfg, service_name(agent, "hermes"))
+        if res.returncode != 0:
+            raise RuntimeFailure(f"restarting {agent!r} failed")
 
 
 def reconcile(cfg: AgentsConfig, agent: str) -> str | None:
-    """After import / rollback / create --reuse-data: make the agent's files
-    agree with the registry (the registry wins). Needs the container running.
-    Returns what changed, or None. Hand-made Honcho setups are left alone."""
+    """After import / rollback / create --reuse-data / start: make the agent's
+    files agree with the registry (the registry wins). Needs the container
+    running. Returns what changed, or None. Hand-made Honcho setups (a block
+    whose workspace isn't agx's `agx-<12 hex>`) are never touched."""
     if memory_journals(cfg, agent):
         return None  # a pending enable/disable owns the agent
+    from agx_cli import memory as memory_mod
+
     expected = live_entry(cfg, agent)
     exp_ws = expected[0] if expected else None
     info = inspect_agent(cfg, agent)
     hj = info.get("honcho_json") or {}
+    if hj.get("malformed"):
+        msg = f"{agent!r}'s honcho.json is not valid JSON; agx left it alone (fix or remove it)"
+        ui.warn(msg)
+        return msg
     block_ws = hj.get("workspace") if hj.get("block") else None
     agx_block = bool(block_ws and _WS_RE.fullmatch(str(block_ws)))
+    hand_made = bool(hj.get("block")) and not agx_block
     provider = _current_provider(info)
-    if exp_ws and block_ws == exp_ws and provider == NAME:
-        return None
-    if not exp_ws and not agx_block:
-        return None  # nothing of agx's (or a hand-made setup)
-    from agx_cli import memory as memory_mod
+    record = (memory_mod.read_state(cfg, agent) or {}).get("plugin")
 
-    _strip_agent(cfg, agent, keep=None, deselect=provider == NAME)
-    if (memory_mod.read_state(cfg, agent) or {}).get("plugin") == NAME:
+    if exp_ws and block_ws == exp_ws and provider == NAME:
+        return None  # consistent; doctor's honcho_memory row checks the key itself
+    if hand_made:
+        # not agx's: leave the agent's setup as it is, only fix agx's own record
+        if exp_ws:
+            _set_entry(cfg, exp_ws, status="detached")
+        if record == NAME:
+            memory_mod.clear_state(cfg, agent)
+        return None
+    stale_selection = provider == NAME and bool(exp_ws or agx_block or record == NAME)
+    if not exp_ws and not agx_block and not stale_selection:
+        return None
+    _strip_agent(cfg, agent, keep=None, deselect=stale_selection)
+    if record == NAME:
         memory_mod.clear_state(cfg, agent)
+    now = "built-in memory" if stale_selection or provider is None else repr(provider)
     if exp_ws:
         _set_entry(cfg, exp_ws, status="detached")
         msg = (
-            f"{agent!r} was connected to Honcho, but its files no longer match; it uses built-in "
-            f"memory now. `agx memory enable honcho {agent}` reconnects it (same workspace)."
+            f"{agent!r} was connected to Honcho, but its files no longer match; it uses {now} now. "
+            f"`agx memory enable honcho {agent}` reconnects it (same workspace)."
         )
     else:
-        msg = (
-            f"removed Honcho settings from {agent!r} that agx doesn't know (workspace {block_ws}); "
-            "it uses built-in memory now"
-        )
+        msg = f"removed Honcho settings from {agent!r} that agx doesn't know (workspace {block_ws})"
     ui.warn(msg)
     return msg
 
@@ -1193,6 +1248,10 @@ def rename_agent(cfg: AgentsConfig, old: str, new: str) -> None:
     reg = read_registry(cfg)
     changed = False
     for e in reg["workspaces"].values():
+        if e.get("agent") == new and e.get("status") == "detached":
+            e["status"] = "removed"  # an earlier agent's: not the renamed one's to inherit
+            changed = True
+    for e in reg["workspaces"].values():
         if e.get("agent") == old and e.get("status") in ("pending", "enabled", "detached"):
             e["agent"] = new
             changed = True
@@ -1200,42 +1259,67 @@ def rename_agent(cfg: AgentsConfig, old: str, new: str) -> None:
         write_registry(cfg, reg)
 
 
-def release_on_remove(cfg: AgentsConfig, agent: str, choice: str, *, keep_data: bool) -> None:
-    """`agx remove`: delete the workspace (``purge``) or keep it (``keep``).
-    Kept with the data: ``detached`` (create --reuse-data + enable reconnects
-    it); kept without: ``removed`` (`agx honcho workspaces purge` later)."""
-    found = entry_for(read_registry(cfg), agent)
-    if not found:
-        return
-    ws, entry = found
-    if choice == "purge":
-        ui.progress(f"honcho: deleting {agent!r}'s workspace {ws} ...")
-        _set_entry(cfg, ws, status="purge-pending")
-        _api_delete_workspace(cfg, ws, entry.get("uid"))
-        _set_entry(cfg, ws, status="purged")
-    else:
-        _set_entry(cfg, ws, status="detached" if keep_data else "removed")
+def release_on_remove(
+    cfg: AgentsConfig, agent: str, choice: str | None, ws: str | None, *, keep_data: bool
+) -> None:
+    """`agx remove`: delete (``purge``) or keep (``keep``) the approved
+    workspace ``ws``; resumes an unfinished purge. Kept with the data:
+    ``detached`` (create --reuse-data + enable reconnects it); kept without:
+    ``removed`` (`agx honcho workspaces purge` later). Any other workspace
+    still filed under the name stops belonging to it, so a later agent of
+    that name never inherits it."""
+    reg = read_registry(cfg)
+    for wsid, e in list(reg["workspaces"].items()):
+        if e.get("agent") != agent:
+            continue
+        status = e.get("status")
+        if wsid == ws and choice == "purge" and status in ("enabled", "pending", "purge-pending"):
+            ui.progress(f"honcho: deleting {agent!r}'s workspace {wsid} ...")
+            _set_entry(cfg, wsid, status="purge-pending")
+            _api_delete_workspace(cfg, wsid, e.get("uid"))
+            _set_entry(cfg, wsid, status="purged")
+        elif status in ("pending", "enabled", "detached"):
+            _set_entry(cfg, wsid, status="detached" if keep_data else "removed")
 
 
 def ensure_workspaces(cfg: AgentsConfig) -> list[str]:
-    """After `honcho up`/restore: every connected agent's workspace exists with
-    its instructions (re-created when a restore or a fresh database lost it;
-    the plugin would otherwise re-create it bare on the next message)."""
+    """After `honcho up`/restore: a connected agent's workspace that is
+    MISSING (a restore or a fresh database lost it) is re-created with its
+    instructions — the plugin would otherwise re-create it bare on the next
+    message. A present workspace is left exactly as it is (customised
+    instructions stay); one with another identity is reported, never adopted."""
     reg = read_registry(cfg)
     current = honcho_cmd.read_secrets(cfg).get("deployment_id")
+    entries = [
+        (ws, e)
+        for ws, e in reg["workspaces"].items()
+        if e.get("status") == "enabled"
+        and not (e.get("deployment_id") and e["deployment_id"] != current)
+    ]
+    if not entries:
+        return []
+    live = _live_workspaces(cfg)
+    if live is None:
+        raise RuntimeFailure("could not list Honcho's workspaces")
     notes: list[str] = []
-    for ws, e in reg["workspaces"].items():
-        if e.get("status") != "enabled" or (
-            e.get("deployment_id") and e["deployment_id"] != current
-        ):
-            continue
-        out = _api_workspace(cfg, ws, must_be_new=False, expect_uid=None)
-        if out["uid"] != e.get("uid"):
+    for ws, e in entries:
+        try:
+            if ws in live and live[ws] == e.get("uid"):
+                continue
+            if ws in live:
+                notes.append(
+                    f"{e.get('agent')!r}'s workspace {ws} has another identity than agx recorded "
+                    "(re-created by someone else); left alone — `agx honcho workspaces list`"
+                )
+                continue
+            out = _api_workspace(cfg, ws, must_be_new=True, expect_uid=None)
             _set_entry(cfg, ws, uid=out["uid"])
             notes.append(
-                f"{e.get('agent')!r}'s Honcho workspace {ws} was missing (or re-created) and was "
-                "set up again: what Honcho knew from that agent since the restored backup is gone"
+                f"{e.get('agent')!r}'s Honcho workspace {ws} was missing and was set up again: "
+                "what Honcho knew from that agent since the restored backup is gone"
             )
+        except Exception as err:
+            notes.append(f"could not check {e.get('agent')!r}'s workspace {ws} ({err})")
     for n in notes:
         ui.warn("honcho: " + n)
     return notes
@@ -1312,6 +1396,13 @@ def _settled_entry(cfg: AgentsConfig, ws: str) -> dict[str, Any]:
     return dict(entry)
 
 
+def refuse_if_memory_pending(cfg: AgentsConfig, ws: str) -> None:
+    entry = read_registry(cfg)["workspaces"].get(ws) or {}
+    agent = entry.get("agent")
+    if agent and memory_journals(cfg, str(agent)):
+        raise UserError(f"an `agx memory` change of {agent!r} is unfinished; finish it first")
+
+
 def workspaces_purge(cfg: AgentsConfig, ws: str) -> None:
     entry = _settled_entry(cfg, ws)
     _set_entry(cfg, ws, status="purge-pending")
@@ -1323,16 +1414,15 @@ def workspaces_forget(cfg: AgentsConfig, ws: str) -> None:
     """Drop agx's record of a workspace that is gone or was replaced (never one
     that still holds the data agx recorded: purge that)."""
     entry = _settled_entry(cfg, ws)
-    if entry.get("status") != "purged":
-        live = _live_workspaces(cfg)
-        if live is None:
-            raise UserError(
-                "Honcho is not reachable; agx can't tell whether the workspace still exists"
-            )
-        if ws in live and (not entry.get("uid") or live[ws] == entry["uid"]):
-            raise UserError(
-                f"workspace {ws} still holds the data agx recorded; `agx honcho workspaces purge {ws}`"
-            )
+    live = _live_workspaces(cfg)  # also for "purged": a restore can bring it back
+    if live is None:
+        raise UserError(
+            "Honcho is not reachable; agx can't tell whether the workspace still exists"
+        )
+    if ws in live and (not entry.get("uid") or live[ws] == entry["uid"]):
+        raise UserError(
+            f"workspace {ws} still holds the data agx recorded; `agx honcho workspaces purge {ws}`"
+        )
     reg = read_registry(cfg)
     reg["workspaces"].pop(ws, None)
     write_registry(cfg, reg)
@@ -1341,7 +1431,7 @@ def workspaces_forget(cfg: AgentsConfig, ws: str) -> None:
 # ---------------------------------------------------------------- doctor
 
 
-def doctor_rows(cfg: AgentsConfig) -> list[tuple[str, str, str]]:
+def doctor_rows(cfg: AgentsConfig, target: str | None = None) -> list[tuple[str, str, str]]:
     """``<agent>.honcho_memory`` per connected agent: warn-only (an agent
     upgrade must not roll back over a memory-server problem). Details are
     status codes and field names, never peer names or configuration text."""
@@ -1354,6 +1444,8 @@ def doctor_rows(cfg: AgentsConfig) -> list[tuple[str, str, str]]:
         if e.get("status") not in ("pending", "enabled"):
             continue
         agent = str(e.get("agent"))
+        if target is not None and agent != target:
+            continue
         name = f"{agent}.honcho_memory"
         if e.get("status") == "pending":
             rows.append(
@@ -1377,13 +1469,24 @@ def doctor_rows(cfg: AgentsConfig) -> list[tuple[str, str, str]]:
             problems.append("honcho.json does not name its workspace")
         if info.get("env"):
             problems.append("HONCHO_* variables override the settings")
-        if not problems:
-            res = _agent(cfg, agent, _AGENT_PY, "-c", AGENT_VERIFY, json.dumps({}))
+        if hj.get("block") and not problems:
+            # the check sends the key to the block's baseUrl: only when it is honcho-api
             try:
+                res = _agent(cfg, agent, _AGENT_PY, "-c", AGENT_INSPECT_URL, json.dumps({}))
+                url = _marker(res, "AGX_URL")
+            except Exception:
+                url = None
+            if url != {"base_url": BASE_URL, "schema": 2}:
+                problems.append("honcho.json points somewhere other than honcho-api")
+        if not problems:
+            try:
+                res = _agent(cfg, agent, _AGENT_PY, "-c", AGENT_VERIFY, json.dumps({"timeout": 5}))
                 v = _marker(res, "AGX_VERIFY")
                 if v.get("own") != 200:
                     problems.append(f"its key is not accepted (HTTP {v.get('own')})")
-            except RuntimeFailure:
+                elif v.get("anonymous") not in (401, 403):
+                    problems.append("Honcho answered a request without a key")
+            except Exception:
                 problems.append("the access check did not run")
         rows.append(
             (

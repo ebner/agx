@@ -22,6 +22,10 @@ _SECRET_RES: Final = (
     re.compile(r"(postgresql(?:\+\w+)?://[^:/\s]+:)[^@\s]+@"),
     re.compile(r"\b(sk-[A-Za-z0-9_-]{6})[A-Za-z0-9_-]+"),
     re.compile(r"(input_value=)(?:'[^']*'|\"[^\"]*\"|[^\s,)]+)"),
+    re.compile(r"((?:[Bb]earer|[Tt]oken)\s+)[A-Za-z0-9._~+/=-]{8,}"),  # opaque bearer tokens
+    re.compile(
+        r"((?:api[_-]?key|apiKey|password|secret)[\"']?\s*[:=]\s*[\"']?)[^\s\"',]{6,}", re.I
+    ),
 )
 
 

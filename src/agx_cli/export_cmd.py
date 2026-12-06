@@ -322,6 +322,7 @@ def import_archive(
     yes: bool = False,
     config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH,
     emit: bool = True,
+    lock_held: bool = False,
 ) -> None:
     """Extract an export archive into the agent's data dir.
 
@@ -407,7 +408,11 @@ def import_archive(
         ),
     )
     _surface_imported_mounts_metadata(cfg, name)
-    _reconcile_imported(cfg, name)
+    if lock_held:
+        _reconcile_imported(cfg, name)
+    else:
+        with compose.acquire_lock(cfg.paths.host_data_dir):  # it writes agx's records
+            _reconcile_imported(cfg, name)
     if emit:
         ui.emit(
             {"name": name, "archive": str(archive_path)},

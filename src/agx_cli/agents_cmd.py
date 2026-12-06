@@ -654,6 +654,11 @@ def honcho_memory_choice(
 
     if purge_memory and keep_memory:
         raise UserError("--purge-memory and --keep-memory exclude each other")
+    if purge_memory and keep_data:
+        raise UserError(
+            "--keep-data keeps the agent's Honcho workspace too (create --reuse-data can reconnect "
+            "it); --purge-memory would delete it. Pick one."
+        )
     if memory_honcho.memory_journals(cfg, name):
         raise UserError(
             f"an `agx memory` change of {name!r} is unfinished; finish it or "
@@ -687,6 +692,8 @@ def remove(
     yes: bool = False,
     delete_data: bool = True,
     memory_choice: str | None = None,
+    purge_memory: bool = False,
+    keep_memory: bool = False,
     config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH,
 ) -> None:
     validate_name(name)
@@ -711,20 +718,30 @@ def remove(
     _refuse_if_user_override(cfg, name, svc, "remove")
     from agx_cli.memory import honcho as memory_honcho
 
+    flag_choice = "purge" if purge_memory else "keep" if keep_memory else None
     stranded_remove = Journal.find_resumable(cfg.paths.host_data_dir, "remove", name)
-    if stranded_remove is not None:
-        memory_choice = memory_choice or stranded_remove.meta.get("memory_choice")
-    if memory_choice is None:
+    if stranded_remove is not None and "delete_data" in stranded_remove.meta:
+        # a resumed remove keeps the decisions it started with
+        if bool(stranded_remove.meta["delete_data"]) != delete_data:
+            raise UserError("resume the interrupted remove with the same --keep-data choice")
+        pinned = stranded_remove.meta.get("memory_choice")
+        for given in (memory_choice, flag_choice):
+            if given is not None and pinned is not None and given != pinned:
+                raise UserError(f"the interrupted remove was started with --{pinned}-memory")
+        memory_choice = pinned
+    elif memory_choice is None:
         memory_choice = honcho_memory_choice(
             cfg,
             name,
             keep_data=not delete_data,
-            purge_memory=False,
-            keep_memory=False,
+            purge_memory=purge_memory,
+            keep_memory=keep_memory,
             interactive=not yes and not ui.is_json(),
         )
     if memory_choice not in (None, "purge", "keep"):
         raise UserError(f"unknown memory choice {memory_choice!r}")
+    approved = memory_honcho.live_entry(cfg, name)
+    memory_ws = approved[0] if approved and memory_choice else None
     if (
         memory_choice == "purge"
         and memory_honcho.live_entry(cfg, name) is not None
@@ -745,15 +762,24 @@ def remove(
         _refuse_if_user_override(cfg, name, svc, "remove")  # re-check under the lock
         if memory_honcho.memory_journals(cfg, name):
             raise UserError(f"an `agx memory` change of {name!r} is unfinished; finish it first")
-        if memory_choice is None and memory_honcho.live_entry(cfg, name) is not None:
-            raise UserError(f"{name!r} got connected to Honcho meanwhile; run remove again")
-        journal = Journal.find_resumable(cfg.paths.host_data_dir, "remove", name) or Journal.begin(
-            cfg.paths.host_data_dir,
-            "remove",
-            name,
-            REMOVE_PHASES,
-            meta={"agent_type": agent_type, "memory_choice": memory_choice},
-        )
+        journal = Journal.find_resumable(cfg.paths.host_data_dir, "remove", name)
+        if journal is None:
+            now = memory_honcho.live_entry(cfg, name)
+            if (now[0] if now else None) != memory_ws:
+                # the answer was given for another workspace (or none)
+                raise UserError(f"{name!r}'s Honcho connection changed meanwhile; run remove again")
+            journal = Journal.begin(
+                cfg.paths.host_data_dir,
+                "remove",
+                name,
+                REMOVE_PHASES,
+                meta={
+                    "agent_type": agent_type,
+                    "memory_choice": memory_choice,
+                    "memory_ws": memory_ws,
+                    "delete_data": delete_data,
+                },
+            )
 
         for phase in _phases_to_run(journal):
             if phase == "mounts_torn_down":
@@ -782,10 +808,14 @@ def remove(
                 journal.advance(phase)
             elif phase == "memory_released":
                 choice = journal.meta.get("memory_choice")
-                if choice:
-                    memory_honcho.release_on_remove(
-                        cfg, name, str(choice), keep_data=not delete_data
-                    )
+                approved_ws = journal.meta.get("memory_ws")
+                memory_honcho.release_on_remove(
+                    cfg,
+                    name,
+                    str(choice) if choice else None,
+                    str(approved_ws) if approved_ws else None,
+                    keep_data=not delete_data,
+                )
                 journal.advance(phase)
             elif phase == "data_dir_deleted":
                 if delete_data:
@@ -838,11 +868,20 @@ def rename(
     refuse_reserved_name(new_name)
     cfg = cfg_mod.load(config_path)
 
+    resuming = Journal.find_resumable(cfg.paths.host_data_dir, "rename", old_name)
+    if resuming is not None and resuming.meta.get("new_name") not in (None, new_name):
+        raise UserError(
+            f"an interrupted rename of {old_name!r} to {resuming.meta['new_name']!r} is pending; "
+            "finish that one first"
+        )
     agent_type = _detect_type_from_compose(cfg, old_name)
+    if agent_type is None and resuming is not None and resuming.meta.get("new_name") == new_name:
+        # killed after the compose write: the service already has its new name
+        agent_type = resuming.meta.get("agent_type") or _detect_type_from_compose(cfg, new_name)
     if agent_type is None:
         raise UserError(f"agent {old_name!r} not in compose")
     _refuse_if_host_view(cfg, old_name, f"rename {old_name!r}")
-    if _detect_type_from_compose(cfg, new_name) is not None:
+    if resuming is None and _detect_type_from_compose(cfg, new_name) is not None:
         raise UserError(f"agent {new_name!r} already exists")
     _refuse_rename_with_openviking_sidecar(cfg, old_name)
     _refuse_pending_memory(cfg, old_name, "rename")
@@ -862,9 +901,16 @@ def rename(
 
     with compose.acquire_lock(cfg.paths.host_data_dir):
         _refuse_if_host_view(cfg, old_name, f"rename {old_name!r}")  # re-check under the lock
+        _refuse_pending_memory(cfg, old_name, "rename")
         journal = Journal.find_resumable(
             cfg.paths.host_data_dir, "rename", old_name
-        ) or Journal.begin(cfg.paths.host_data_dir, "rename", old_name, RENAME_PHASES)
+        ) or Journal.begin(
+            cfg.paths.host_data_dir,
+            "rename",
+            old_name,
+            RENAME_PHASES,
+            meta={"new_name": new_name, "agent_type": agent_type},
+        )
 
         for phase in _phases_to_run(journal):
             if phase == "dir_renamed":
