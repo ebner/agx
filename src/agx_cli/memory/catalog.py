@@ -135,7 +135,7 @@ def _ensure_enabled(cfg: AgentsConfig, agent_name: str, plugin: str, profile: st
 
 def _tail(result: mp.MpResult) -> str:
     text = "\n".join((result.stdout + result.stderr).strip().splitlines()[-8:])
-    return ui.sanitize_terminal(text, keep_sgr=False)
+    return ui.sanitize_terminal(ui.redact_secrets(text), keep_sgr=False)
 
 
 def ensure_installed(

@@ -570,14 +570,15 @@ Options:
   -h, --help  Show this message and exit.
 
 Commands:
-  backup   Take a verified backup generation now (backups/honcho/).
-  destroy  Remove the stack and its database (a final backup is taken first).
-  down     Stop the stack (data and backups stay).
-  logs     Recent logs of one service (default: all three).
-  restore  Restore a backup generation (or `latest`) into a new database directory.
-  set-key  Store the LLM API key (read from stdin, or a hidden prompt).
-  status   Containers, pins, schema, backups and pending work.
-  up       Install or start the stack; --upgrade migrates to a new release.
+  backup      Take a verified backup generation now (backups/honcho/).
+  destroy     Remove the stack and its database (a final backup is taken first).
+  down        Stop the stack (data and backups stay).
+  logs        Recent logs of one service (default: all three).
+  restore     Restore a backup generation (or `latest`) into a new database directory.
+  set-key     Store the LLM API key (read from stdin, or a hidden prompt).
+  status      Containers, pins, schema, backups and pending work.
+  up          Install or start the stack; --upgrade migrates to a new release.
+  workspaces  Agents' Honcho workspaces: list them, delete or forget disconnected ones.
 ```
 
 ## agx honcho backup
@@ -674,6 +675,55 @@ Usage: agx honcho up [OPTIONS]
 Options:
   --upgrade   Upgrade to [honcho].image_tag (or --tag).
   --tag TEXT  Release tag to upgrade to (with --upgrade), e.g. v3.9.0.
+  -h, --help  Show this message and exit.
+```
+
+## agx honcho workspaces
+
+```text
+Usage: agx honcho workspaces [OPTIONS] COMMAND [ARGS]...
+
+  Agents' Honcho workspaces: list them, delete or forget disconnected ones.
+
+Options:
+  -h, --help  Show this message and exit.
+
+Commands:
+  forget  Drop agx's record of a workspace that is already gone or was replaced.
+  list    Workspaces agx created, their agent and state, and whether Honcho still has them.
+  purge   Delete a disconnected or removed agent's workspace in Honcho (asks first).
+```
+
+## agx honcho workspaces forget
+
+```text
+Usage: agx honcho workspaces forget [OPTIONS] WORKSPACE
+
+  Drop agx's record of a workspace that is already gone or was replaced.
+
+Options:
+  -h, --help  Show this message and exit.
+```
+
+## agx honcho workspaces list
+
+```text
+Usage: agx honcho workspaces list [OPTIONS]
+
+  Workspaces agx created, their agent and state, and whether Honcho still has them.
+
+Options:
+  -h, --help  Show this message and exit.
+```
+
+## agx honcho workspaces purge
+
+```text
+Usage: agx honcho workspaces purge [OPTIONS] WORKSPACE
+
+  Delete a disconnected or removed agent's workspace in Honcho (asks first).
+
+Options:
   -h, --help  Show this message and exit.
 ```
 
@@ -1169,6 +1219,8 @@ Usage: agx remove [OPTIONS] NAME
 Options:
   --export-first  Run `agx export <name>` before removing.
   --keep-data     Leave the agent's data dir on disk.
+  --purge-memory  Agent connected to Honcho: also delete its Honcho workspace (no question).
+  --keep-memory   Agent connected to Honcho: keep its Honcho workspace (no question).
   -y, --yes       Skip the confirmation prompt.
   -h, --help      Show this message and exit.
 ```

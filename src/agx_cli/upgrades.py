@@ -729,6 +729,11 @@ def rollback(
         if archive is not None and svc is not None:
             ui.progress(f"recreating {svc} from the restored compose...")
             compose_runner.up(cfg, svc)
+            if agent_type == "hermes":
+                # the restored files may hold Honcho settings of another time
+                from agx_cli.memory import honcho as memory_honcho
+
+                memory_honcho.reconcile_best_effort(cfg, name)
 
     ui.emit(
         {

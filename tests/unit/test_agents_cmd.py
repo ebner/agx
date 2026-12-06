@@ -1373,3 +1373,56 @@ def test_honcho_is_reserved_for_create_rename_and_import(tmp_path: Path) -> None
         export_cmd.import_archive(
             "honcho", tmp_path / "x.tar.zst", config_path=tmp_path / "missing.toml"
         )
+
+
+def _connect_to_honcho(cfg: AgentsConfig, name: str = "coder") -> str:
+    from agx_cli.memory import honcho as memory_honcho
+
+    ws = "agx-0123456789ab"
+    memory_honcho._set_entry(cfg, ws, agent=name, ai_peer=name, peer_name="alice", status="enabled")
+    return ws
+
+
+def test_remove_of_a_connected_agent_never_deletes_memory_implicitly(
+    cfg: AgentsConfig, saved_config: Path, stub_runners
+) -> None:
+    """--yes alone must not decide about the Honcho workspace."""
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    _connect_to_honcho(cfg)
+    with pytest.raises(UserError, match="--purge-memory"):
+        remove("coder", yes=True, config_path=saved_config)
+    assert (cfg.paths.host_data_dir / "coder").exists()
+
+
+def test_remove_releases_the_workspace_before_deleting_the_data(
+    cfg: AgentsConfig, saved_config: Path, stub_runners, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agx_cli import agents_cmd
+    from agx_cli.memory import honcho as memory_honcho
+
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    _connect_to_honcho(cfg)
+    seen: list[tuple[str, bool, bool]] = []
+    monkeypatch.setattr(agents_cmd, "honcho_cmd_running", lambda cfg: True)
+    monkeypatch.setattr(
+        memory_honcho,
+        "release_on_remove",
+        lambda cfg, name, choice, keep_data: seen.append(
+            (choice, keep_data, (cfg.paths.host_data_dir / name).exists())
+        ),
+    )
+    remove("coder", yes=True, memory_choice="purge", config_path=saved_config)
+    assert seen == [("purge", False, True)]  # data still there when the workspace goes
+    assert not (cfg.paths.host_data_dir / "coder").exists()
+
+
+def test_rename_hands_a_connected_agents_workspace_over(
+    cfg: AgentsConfig, saved_config: Path, stub_runners
+) -> None:
+    from agx_cli.agents_cmd import rename
+    from agx_cli.memory import honcho as memory_honcho
+
+    create(name="coder", agent_type="hermes", config_path=saved_config)
+    ws = _connect_to_honcho(cfg)
+    rename("coder", "coder2", yes=True, config_path=saved_config)
+    assert memory_honcho.read_registry(cfg)["workspaces"][ws]["agent"] == "coder2"

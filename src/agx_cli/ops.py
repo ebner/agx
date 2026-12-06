@@ -149,7 +149,9 @@ class DoctorReport:
     checks: list[CheckResult] = field(default_factory=list)
 
     def add(self, name: str, status: str, detail: str = "") -> None:
-        self.checks.append(CheckResult(name=name, status=status, detail=detail))
+        # details carry upstream text (hermes doctor output, …) into output and
+        # doctor-cron mail: strip credentials once, here
+        self.checks.append(CheckResult(name=name, status=status, detail=ui.redact_secrets(detail)))
 
     @property
     def failed(self) -> bool:
@@ -1567,6 +1569,10 @@ def _check_honcho(cfg: AgentsConfig, report: DoctorReport) -> None:
     from agx_cli import honcho_cmd
 
     for name, status, detail in honcho_cmd.doctor_rows(cfg):
+        report.add(name, status, detail)
+    from agx_cli.memory import honcho as memory_honcho
+
+    for name, status, detail in memory_honcho.doctor_rows(cfg):
         report.add(name, status, detail)
 
 

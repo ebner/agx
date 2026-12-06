@@ -137,9 +137,34 @@ Honcho itself is down, is abandoned by `agx memory disable <agent>`, which doesn
 `agx memory disable <agent> --purge` also deletes the workspace of an agent that is already
 disconnected.
 
-While an agent is connected, `agx rename` and `agx remove` refuse it: disable first. Its workspace
-is identified by the agent's name, and moving or dropping the agent without it would strand its
-memories.
+### Connected agents and the rest of agx
+
+- **`agx rename`** hands the workspace over to the new name. Inside Honcho the agent keeps its old
+  peer name, which is part of what Honcho has stored.
+- **`agx remove`** asks separately whether to delete the agent's Honcho workspace too (backups in
+  `backups/honcho/` keep it). `--purge-memory` deletes it and `--keep-memory` keeps it without
+  asking; with `--yes` or `--json` one of them is required, so a script never deletes memories by
+  accident. With `--keep-data` the workspace is kept, and `agx create --reuse-data` followed by
+  `agx memory enable honcho` reconnects it.
+- **`agx import`, `agx rollback` and `agx create --reuse-data`** can bring back files from another
+  time. agx's record wins: Honcho settings that agx wrote but no longer recognises (an old key,
+  another agent's workspace) are removed and the agent falls back to built-in memory; an agent agx
+  still lists as connected whose restored files lost the connection is marked disconnected, and
+  `agx memory enable honcho <agent>` reconnects it to the same workspace. Honcho settings you made
+  by hand are left alone. agx says what it changed.
+- **`agx honcho restore`** (or `destroy --force` followed by `up`) can lose a connected agent's
+  workspace. `up` re-creates it with its instructions and warns: what Honcho knew from that agent
+  since the backup is gone.
+
+### Workspaces of disconnected or removed agents
+
+```bash
+agx honcho workspaces list               # agent, status, peer, and whether Honcho still has it
+agx honcho workspaces purge agx-0123456789ab    # delete it in Honcho (asks first)
+agx honcho workspaces forget agx-0123456789ab   # drop agx's record of one that is gone or replaced
+```
+
+A connected agent's workspace can't be purged here; use `agx memory disable <agent> --purge`.
 An agent that uses another memory backend needs `--replace`; `disable` later returns it to built-in
 memory and prints the command to turn its previous backend back on.
 
@@ -336,7 +361,9 @@ An interrupted `destroy` continues, with its original options, when you run it a
 
 `agx doctor` shows four Honcho rows (all warnings, never failures, so a memory-server problem can't
 roll back an unrelated agent upgrade): `honcho_running`, `honcho_config`, `honcho_backup` and
-`honcho_journal`.
+`honcho_journal`, plus `<agent>.honcho_memory` for each connected agent (provider selected, the
+pinned plugin enabled, `honcho.json` naming its workspace, no `HONCHO_*` overrides, and its key
+accepted). `agx memory enable honcho <agent>` repairs a drifted agent.
 
 | Symptom | Cause and fix |
 |---|---|

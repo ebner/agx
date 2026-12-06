@@ -407,11 +407,32 @@ def import_archive(
         ),
     )
     _surface_imported_mounts_metadata(cfg, name)
+    _reconcile_imported(cfg, name)
     if emit:
         ui.emit(
             {"name": name, "archive": str(archive_path)},
             human=f"imported {archive_path} into {target}",
         )
+
+
+def _reconcile_imported(cfg: AgentsConfig, name: str) -> None:
+    """Imported files may carry Honcho settings agx's record disagrees with
+    (another agent's or another deployment's workspace and key). A running
+    agent is reconciled now; a stopped one when agx next starts it through
+    create --reuse-data (or `agx doctor` flags it)."""
+    from agx_cli import compose_runner
+    from agx_cli.agents_cmd import _detect_type_from_compose
+    from agx_cli.memory import honcho as memory_honcho
+
+    if _detect_type_from_compose(cfg, name) != "hermes":
+        return
+    svc = f"hermes-{name}"
+    ps = compose_runner._base_argv(cfg)
+    from agx_cli import mp
+
+    running = mp.exec_in_vm(cfg.vm.name, *ps, "ps", "-q", "--status", "running", svc, check=False)
+    if (running.stdout or "").strip():
+        memory_honcho.reconcile_best_effort(cfg, name)
 
 
 def _surface_imported_mounts_metadata(cfg: AgentsConfig, name: str) -> None:

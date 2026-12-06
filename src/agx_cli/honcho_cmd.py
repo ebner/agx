@@ -300,19 +300,9 @@ def _sh(cfg: AgentsConfig, script: str) -> mp.MpResult:
     return mp.exec_bash(cfg.vm.name, script, check=False, timeout=3600)
 
 
-_REDACT_RES: Final = (
-    re.compile(r"(eyJ)[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
-    re.compile(r"(postgresql(?:\+\w+)?://[^:/\s]+:)[^@\s]+@"),
-    re.compile(r"\b(sk-[A-Za-z0-9_-]{6})[A-Za-z0-9_-]+"),
-    re.compile(r"(input_value=)(?:'[^']*'|\"[^\"]*\"|[^\s,)]+)"),
-)
-
-
 def redact(text: str) -> str:
     """Strip credentials from upstream text before it reaches an error or output."""
-    for rx in _REDACT_RES:
-        text = rx.sub(r"\1<redacted>", text)
-    return text
+    return ui.redact_secrets(text)
 
 
 def _need(res: mp.MpResult, what: str) -> mp.MpResult:
@@ -1497,6 +1487,7 @@ def _run_up(
     journal.advance("deriver")
     if start_api:
         _start_api(cfg, journal)
+        _ensure_agent_workspaces(cfg)
     _prune_old_generations(cfg, files)
     return {
         "running": True,
@@ -1507,6 +1498,17 @@ def _run_up(
         "embedding": state["embedding"],
         "fresh_install": fresh,
     }
+
+
+def _ensure_agent_workspaces(cfg: AgentsConfig) -> None:
+    """Connected agents' workspaces exist with their instructions (a restore
+    or a fresh database may have lost them). Never fails the `up`."""
+    from agx_cli.memory import honcho as memory_honcho
+
+    try:
+        memory_honcho.ensure_workspaces(cfg)
+    except Exception as e:
+        ui.warn(f"honcho: could not check the agents' workspaces ({e}); `agx doctor` shows them")
 
 
 def _start_api(cfg: AgentsConfig, journal: Journal) -> None:

@@ -11,11 +11,26 @@ import json
 import re
 import sys
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, Final
 
 import click
 
 from agx_cli.errors import CliError, UserError
+
+_SECRET_RES: Final = (
+    re.compile(r"(eyJ)[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),  # JWTs (Honcho keys)
+    re.compile(r"(postgresql(?:\+\w+)?://[^:/\s]+:)[^@\s]+@"),
+    re.compile(r"\b(sk-[A-Za-z0-9_-]{6})[A-Za-z0-9_-]+"),
+    re.compile(r"(input_value=)(?:'[^']*'|\"[^\"]*\"|[^\s,)]+)"),
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Strip credentials (bearer tokens, DB URLs, API keys) from upstream
+    text before it reaches output, errors, doctor rows or mail."""
+    for rx in _SECRET_RES:
+        text = rx.sub(r"\1<redacted>", text)
+    return text
 
 
 def _flag(name: str) -> bool:

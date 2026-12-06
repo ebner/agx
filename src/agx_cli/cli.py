@@ -543,10 +543,26 @@ def agents_list() -> None:
     help="Run `agx export <name>` before removing.",
 )
 @click.option("--keep-data", is_flag=True, help="Leave the agent's data dir on disk.")
+@click.option(
+    "--purge-memory",
+    is_flag=True,
+    help="Agent connected to Honcho: also delete its Honcho workspace (no question).",
+)
+@click.option(
+    "--keep-memory",
+    is_flag=True,
+    help="Agent connected to Honcho: keep its Honcho workspace (no question).",
+)
 @click.option("-y", "--yes", "yes_local", is_flag=True, help="Skip the confirmation prompt.")
 @click.pass_context
 def agents_remove(
-    ctx: click.Context, name: str, export_first: bool, keep_data: bool, yes_local: bool
+    ctx: click.Context,
+    name: str,
+    export_first: bool,
+    keep_data: bool,
+    purge_memory: bool,
+    keep_memory: bool,
+    yes_local: bool,
 ) -> None:
     """Remove an agent (and its data dir unless --keep-data).
 
@@ -558,6 +574,22 @@ def agents_remove(
 
     def body() -> None:
         effective_yes = yes
+        memory_choice = None
+        try:
+            cfg0: cfg_mod.AgentsConfig | None = cfg_mod.load()
+        except Exception:
+            cfg0 = None  # remove() loads it again and reports the problem
+        if cfg0 is not None and agents_cmd._detect_type_from_compose(cfg0, name) is not None:
+            # its own question (or flag), asked before anything happens; --yes
+            # alone never deletes a Honcho workspace
+            memory_choice = agents_cmd.honcho_memory_choice(
+                cfg0,
+                name,
+                keep_data=keep_data,
+                purge_memory=purge_memory,
+                keep_memory=keep_memory,
+                interactive=not yes and not ui.is_json(),
+            )
         if export_first and not effective_yes:
             # Consent must precede the export: otherwise a declined
             # removal still leaves a fresh tarball (and an extra JSON
@@ -581,6 +613,7 @@ def agents_remove(
             name,
             yes=effective_yes,
             delete_data=not keep_data,
+            memory_choice=memory_choice,
         )
 
     _run(body)
@@ -1531,6 +1564,64 @@ def honcho_backup() -> None:
 def honcho_restore(ctx: click.Context, generation: str, yes_local: bool) -> None:
     """Restore a backup generation (or `latest`) into a new database directory."""
     _run(honcho_cmd.restore, generation=generation, yes=yes_local or ctx.obj.get("yes", False))
+
+
+@honcho_group.group("workspaces")
+def honcho_workspaces_group() -> None:
+    """Agents' Honcho workspaces: list them, delete or forget disconnected ones."""
+
+
+@honcho_workspaces_group.command("list")
+def honcho_workspaces_list() -> None:
+    """Workspaces agx created, their agent and state, and whether Honcho still has them."""
+    from agx_cli.memory import honcho as memory_honcho
+
+    def body() -> None:
+        cfg = cfg_mod.load()
+        rows = memory_honcho.workspaces_list(cfg)
+        ui.table(rows, ["workspace", "agent", "status", "peer", "in_honcho"])
+
+    _run(body)
+
+
+@honcho_workspaces_group.command("purge")
+@click.argument("workspace")
+def honcho_workspaces_purge(workspace: str) -> None:
+    """Delete a disconnected or removed agent's workspace in Honcho (asks first)."""
+    from agx_cli.memory import honcho as memory_honcho
+
+    def body() -> None:
+        cfg = cfg_mod.load()
+        if not ui.confirm(
+            f"Delete Honcho workspace {workspace} and everything Honcho derived in it? "
+            "Backups in backups/honcho/ keep it.",
+            default=False,
+        ):
+            raise UserError("aborted")
+        from agx_cli import compose
+
+        with compose.acquire_lock(cfg.paths.host_data_dir):
+            memory_honcho.workspaces_purge(cfg, workspace)
+        ui.emit({"workspace": workspace, "status": "purged"}, human=f"purged {workspace}")
+
+    _run(body)
+
+
+@honcho_workspaces_group.command("forget")
+@click.argument("workspace")
+def honcho_workspaces_forget(workspace: str) -> None:
+    """Drop agx's record of a workspace that is already gone or was replaced."""
+    from agx_cli.memory import honcho as memory_honcho
+
+    def body() -> None:
+        cfg = cfg_mod.load()
+        from agx_cli import compose
+
+        with compose.acquire_lock(cfg.paths.host_data_dir):
+            memory_honcho.workspaces_forget(cfg, workspace)
+        ui.emit({"workspace": workspace, "status": "forgotten"}, human=f"forgot {workspace}")
+
+    _run(body)
 
 
 @honcho_group.command("destroy")

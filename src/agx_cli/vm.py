@@ -908,6 +908,11 @@ def rebuild(
                 svc = agents_cmd.service_name(name, agent_type)
                 ui.progress(f"starting {svc}...")
                 compose_runner.up(cfg, svc)
+            from agx_cli.memory import honcho as memory_honcho
+
+            for name, agent_type in agent_specs:
+                if agent_type == "hermes":
+                    memory_honcho.reconcile_best_effort(cfg, name)
             journal.advance("services_started")
 
     # Sidecar stacks (firecrawl, in-VM inference) also lived only in the
