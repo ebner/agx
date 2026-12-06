@@ -24,6 +24,17 @@ def test_write_private_mode_and_dir(tmp_path: Path) -> None:
     assert _mode(target.parent) == 0o700
 
 
+def test_write_private_never_changes_an_existing_parent(tmp_path: Path) -> None:
+    """The parent can be the data dir, which libvirt-qemu must traverse: a
+    write that chmods it 0700 makes the VM unstartable after a reboot."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    os.chmod(data_dir, 0o755)
+    sf.write_private_json(data_dir / ".honcho-state.json", {"version": 1})
+    assert _mode(data_dir) == 0o755
+    assert _mode(data_dir / ".honcho-state.json") == 0o600
+
+
 def test_write_private_replaces_and_tightens(tmp_path: Path) -> None:
     target = tmp_path / "a.env"
     target.write_text("old")

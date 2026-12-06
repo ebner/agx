@@ -1482,3 +1482,21 @@ def test_recovery_removes_an_orphaned_migration_container(
     honcho_cmd.backup(config_path=config_path, emit=False)
     assert "docker rm -f run1" in fake.calls
     assert "docker rm -f other1" not in fake.calls
+
+
+def test_honcho_never_tightens_the_data_dir(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    """Regression (2026-12-06): state writes chmodded the data dir to 0700, so
+    libvirt-qemu could no longer reach the VM disk and the VM didn't start
+    after a host reboot. Honcho's own directories stay private."""
+    import os
+
+    os.chmod(cfg.paths.host_data_dir, 0o755)
+    _key(config_path)
+    _up(config_path)
+    honcho_cmd.backup(config_path=config_path, emit=False)
+    honcho_cmd.record_snapshot(cfg, "s1")
+    assert stat.S_IMODE(cfg.paths.host_data_dir.stat().st_mode) == 0o755
+    assert stat.S_IMODE(honcho_cmd.stack_dir(cfg).stat().st_mode) == 0o700
+    assert stat.S_IMODE(honcho_cmd.backups_dir(cfg).stat().st_mode) == 0o700

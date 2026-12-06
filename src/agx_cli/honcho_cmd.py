@@ -169,6 +169,7 @@ def read_secrets(cfg: AgentsConfig) -> dict[str, Any]:
 
 
 def write_secrets(cfg: AgentsConfig, data: dict[str, Any]) -> None:
+    secretfile.ensure_private_dir(stack_dir(cfg))  # honcho/ is agx's own: 0700
     secretfile.write_private_json(_secrets_path(cfg), data)
 
 

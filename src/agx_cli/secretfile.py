@@ -75,8 +75,16 @@ def _fsync_dir(path: Path) -> None:
 
 
 def write_private(path: Path, data: bytes) -> None:
-    """Atomically replace ``path`` with ``data`` at mode 0600."""
-    ensure_private_dir(path.parent)
+    """Atomically replace ``path`` with ``data`` at mode 0600.
+
+    A missing parent is created 0700; an existing parent keeps its mode.
+    Never chmod a directory the caller doesn't own exclusively: the parent
+    can be the data dir itself, which libvirt-qemu must traverse (0755) —
+    forcing it to 0700 made the VM unstartable after the next host reboot
+    (2026-12-06). Callers that own their directory call
+    :func:`ensure_private_dir` on it explicitly."""
+    if not path.parent.is_dir():
+        path.parent.mkdir(mode=0o700, parents=True)
     tmp = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
