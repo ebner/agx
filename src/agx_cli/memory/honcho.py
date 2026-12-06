@@ -1291,6 +1291,11 @@ def reconcile(cfg: AgentsConfig, agent: str) -> str | None:
                 f"{agent!r}'s files still carried its old Honcho settings (workspace {block_ws}, "
                 f"disconnected); removed. `agx memory enable honcho {agent}` reconnects it."
             )
+        elif known.get("agent") == agent:
+            msg = (
+                f"{agent!r}'s files still carried Honcho settings of a workspace it no longer has "
+                f"({block_ws}, {known.get('status')}); removed. It uses built-in memory now."
+            )
         else:
             msg = (
                 f"removed Honcho settings from {agent!r} that agx didn't write for it "

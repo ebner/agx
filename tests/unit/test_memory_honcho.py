@@ -1275,3 +1275,15 @@ def test_defuse_fails_closed(
     monkeypatch.setattr(compose_runner, "run_as_root", lambda *a, **k: _r("", 1))
     with pytest.raises(RuntimeFailure, match="did not start it"):
         mh.defuse_before_start(cfg, AGENT)
+
+
+def test_reconcile_names_a_deleted_workspace(
+    cfg: AgentsConfig, config_path: Path, fake: Fake
+) -> None:
+    ws = _enable(config_path, peer_name="alice")["workspace"]
+    saved = dict(fake.block or {})
+    _disable(config_path, purge=True)
+    fake.block, fake.provider = saved, "honcho"  # an import of an export made while connected
+    msg = mh.reconcile(cfg, AGENT)
+    assert msg and "no longer has" in msg and "purged" in msg and ws in msg
+    assert fake.provider is None and fake.block is None
