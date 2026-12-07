@@ -939,6 +939,15 @@ def _commit_enable(cfg: AgentsConfig, agent: str, journal: Journal, peer: str) -
     }
 
 
+def _deployment_gone(cfg: AgentsConfig, entry: dict[str, Any]) -> bool:
+    """Is the Honcho database this workspace lived in gone (destroyed, or
+    replaced by a new deployment with other secrets)?"""
+    if not honcho_cmd.read_state(cfg).get("initialized"):
+        return not honcho_cmd.is_installed(cfg)
+    current = honcho_cmd.read_secrets(cfg).get("deployment_id")
+    return bool(entry.get("deployment_id") and current and entry["deployment_id"] != current)
+
+
 def _check_deployment(cfg: AgentsConfig, entry: dict[str, Any]) -> None:
     current = honcho_cmd.read_secrets(cfg).get("deployment_id")
     if entry.get("deployment_id") and current and entry["deployment_id"] != current:
@@ -1165,10 +1174,14 @@ def disable(
             _set_entry(cfg, str(ws), status="detached")
         journal.advance("restarted")
     if purge and ws and not journal.is_phase_done("purged"):
-        ui.progress(f"honcho: deleting workspace {ws} and everything in it ...")
         entry = read_registry(cfg)["workspaces"].get(str(ws)) or {}
-        _set_entry(cfg, str(ws), status="purge-pending")
-        _api_delete_workspace(cfg, str(ws), entry.get("uid"))
+        if _deployment_gone(cfg, entry):
+            # `agx honcho destroy` (or a re-install) took the database, and the workspace with it
+            ui.info(f"honcho: workspace {ws} went with its Honcho database; nothing left to delete")
+        else:
+            ui.progress(f"honcho: deleting workspace {ws} and everything in it ...")
+            _set_entry(cfg, str(ws), status="purge-pending")
+            _api_delete_workspace(cfg, str(ws), entry.get("uid"))
         _set_entry(cfg, str(ws), status="purged")
         journal.advance("purged")
     journal.complete()

@@ -2435,6 +2435,9 @@ def destroy(
                     "--no-backup to delete it without a backup."
                 )
             _check_override(cfg)
+            # half-way through an agent's wiring: destroying the server under it
+            # would strand the agent's journal
+            _refuse_memory_pending(cfg)
             try:
                 agents = _connected_agents(cfg)
             except UserError:

@@ -365,6 +365,10 @@ and every backup generation. `--purge` also removes the secrets; without them no
 restored any more, so keep a copy in your host backup first. agx never deletes `backups/honcho/`.
 An interrupted `destroy` continues, with its original options, when you run it again. If
 `.honcho-state.json` is lost, agx can't identify the database, so `destroy` needs `--no-backup`.
+`destroy` refuses while connected agents remain (`--force` overrides that) and while an
+`agx memory enable` or `disable` of an agent is unfinished (run that first). An interrupted
+`agx memory disable --purge` that is resumed after Honcho was destroyed finishes without contacting
+Honcho: the workspace went with the database.
 
 ## Security
 

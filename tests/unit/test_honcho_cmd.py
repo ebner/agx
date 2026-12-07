@@ -1812,3 +1812,18 @@ def test_destroy_force_survives_a_corrupt_registry(
     with pytest.raises(UserError, match="not valid JSON"):
         honcho_cmd.destroy(yes=True, no_backup=True, config_path=config_path)
     honcho_cmd.destroy(yes=True, no_backup=True, force=True, config_path=config_path)
+
+
+def test_destroy_waits_for_a_pending_memory_change(
+    cfg: AgentsConfig, config_path: Path, fake: FakeVM
+) -> None:
+    """Destroying the server under a half-finished `memory disable --purge`
+    used to strand its journal for good."""
+    from agx_cli.memory import honcho as mh
+
+    _key(config_path)
+    _up(config_path)
+    _journal(cfg, mh.DISABLE_OP, mh.DISABLE_PHASES)
+    with pytest.raises(UserError, match="agx memory disable"):
+        honcho_cmd.destroy(yes=True, no_backup=True, force=True, config_path=config_path)
+    assert honcho_cmd.postgres_dir(cfg).exists()

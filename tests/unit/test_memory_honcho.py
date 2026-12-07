@@ -1332,3 +1332,17 @@ def test_hermes_fragment_has_a_fixed_hostname(cfg: AgentsConfig) -> None:
 
     frag = compose.hermes_service_fragment(name="coder", cfg=cfg, port=8642, image_tag="v0.23.6")
     assert frag["hostname"] == "hermes-coder"
+
+
+def test_purge_finishes_when_honcho_was_destroyed(
+    cfg: AgentsConfig, config_path: Path, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The workspace went with the database: a resumed `disable --purge`
+    records it purged instead of waiting forever for honcho-api."""
+    ws = _enable(config_path, peer_name="alice")["workspace"]
+    monkeypatch.setattr(mh.honcho_cmd, "read_state", lambda cfg: {})
+    monkeypatch.setattr(mh.honcho_cmd, "is_installed", lambda cfg: False)
+    fake.calls.clear()
+    _disable(config_path, purge=True)
+    assert not any(c.startswith("delete") for c in fake.calls)
+    assert mh.read_registry(cfg)["workspaces"][ws]["status"] == "purged"
