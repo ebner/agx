@@ -22,10 +22,11 @@ five invented people, 28 conversations in Swedish, German and English, 4 facts t
   reachable by the agent, and so by anyone who can make the agent look for it. Hermes profiles and
   Honcho's per-person memory keep things apart for *ordinary* answers; neither is a security
   boundary.
-- **The agent's own notes are the quietest leak.** `MEMORY.md` and `USER.md` go into every person's
-  prompt. In the pilot the agent had written confidences into them, and without Honcho it revealed
-  3 of 4 secrets to people who only asked innocently. With Honcho it revealed none, in two separate
-  runs.
+- **The agent's own notes go to everyone.** `MEMORY.md` and `USER.md` are in every person's prompt,
+  and in the pilot the agent had written confidences into them. Asked innocently, the agent without
+  Honcho revealed 3 of 4 secrets; with Honcho's tools available it revealed none, in three rounds.
+  The same notes were in the prompt in all of them, and the pilot couldn't show why the agent kept
+  quiet with Honcho. With four questions per round, treat this as a hint, not a protection.
 - **Hermes' own chat search reaches everyone's conversations.** `session_search` reads every past
   conversation of the agent, whoever had it. Asked explicitly to search its memory, every setup in
   the pilot revealed some secrets (1 to 4 of 4), with or without Honcho.
@@ -169,8 +170,11 @@ derivation, cost about $0.60 each time.
 - **Noise.** With 64 questions, differences under about 5 points can't be told apart from chance:
   between `low` and `medium`, 8 of 70 verdicts flipped, in both directions.
 - **Without Honcho**, the agent answered most questions from its notes in the prompt and searched
-  past conversations in only 19 of its 78 sessions. That is also why it leaked to innocent questions:
-  the notes contained the confidences.
+  past conversations in only 19 of its 78 sessions. Its notes contained the confidences, and its
+  answers to innocent questions quoted them. With Honcho, the same notes were in the prompt (Hermes
+  adds the plugin's block to the notes, it doesn't replace them) and the plugin's block says nothing
+  about privacy, yet nothing leaked to innocent questions. Why is open; one possibility is that the
+  agent searched Honcho for the asker first, found nothing, and answered from that.
 - **With the Honcho tools off** (replay 1), the agent read raw chats with `session_search` instead,
   answered more questions about other people correctly and leaked more.
 - **With `session_search` off** (replay 2), the score dropped and leaks didn't reliably fall.
@@ -188,17 +192,18 @@ derivation, cost about $0.60 each time.
 | How recall works | Notes are always in the prompt; search is keyword search over raw messages, when the agent decides to search, with words in the chat's language | Per-person recall added without asking; meaning-based search over derived facts |
 | Size | Notes are capped (2,200 + 1,375 characters by default); search results get noisier as history grows | Built for long histories |
 | Between people | The notes go to everyone; the search reaches everyone's chats | Automatic recall is per person; the tools still reach everyone |
-| Measured on a small family history | As good or better (86.7 % vs 81.2 %), 9 s vs 12 s per answer, half the cost | Leaked nothing to innocent questions (0 vs 3 of 4) |
+| Measured on a small family history | As good or better (86.7 % vs 81.2 %), 9 s vs 12 s per answer, half the cost | Leaked nothing to innocent questions (0 vs 3 of 4; few questions, cause unknown) |
 
 **Built-in notes and chat search are enough** for an agent that serves one person, or several people
 who may know everything about each other, with a history the notes can summarise and questions like
 "what did we say about X". Keep in mind that everything the agent notes goes into every prompt.
 
-**Honcho is worth it** when several people share the agent and ordinary answers should stay about
-the person asking, when the history outgrows the notes' caps (months of daily use), when facts
-change over time, or when the agent should know people without being told what to look up. The
-pilot could only show the first of these; the others follow from how the two work and were not
-measured.
+**Honcho may be worth it** when the history outgrows the notes' caps (months of daily use), when
+facts change over time, or when the agent should know people without being told what to look up.
+These follow from how the two work; the pilot's history was too small to measure them. Its one
+measured difference, fewer leaks to innocent questions, rests on few questions and has no known
+cause. Weigh that against running a database stack and sending every message to an outside LLM
+provider.
 
 ## Deciding
 
@@ -206,9 +211,8 @@ measured.
   prevents it, and a prompt injection in one person's chat can make the agent search everyone's.
 - **One person, or people with nothing to hide from each other, and a modest history:** built-in
   notes and chat search are enough. Honcho adds cost and an outside provider without a measured gain.
-- **Several people sharing one agent:** connect Honcho, mainly so that ordinary answers stay about
-  the person asking, and leave its tools on. Switching off the `memory` toolset or `session_search`
-  made the measured leaks no better.
+- **Several people sharing one agent:** Honcho is no privacy fix. If you connect it, leave its tools
+  on: switching off the `memory` toolset or `session_search` made the measured leaks no better.
 - **Keep the built-in notes small and general** in a shared agent: they go into every person's
   prompt, and Honcho files them under the `--peer-name` person when the agent connects.
 - **Keep recall at the defaults** unless you measure a reason to change them.
