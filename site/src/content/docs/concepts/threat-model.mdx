@@ -99,11 +99,11 @@ Hermes' browser UI (the gateway's Webapp, or the older dashboard slot) runs insi
 
 ### 6. The Honcho memory server
 
-[Honcho](/agx/how-to/honcho/) will hold what agents learn about the people they talk to, so it is
+[Honcho](/agx/how-to/honcho/) holds what agents learn about the people they talk to, so it is
 locked down beyond the other sibling services:
 
-- **Authentication is mandatory**; `agx honcho up` checks that an unauthenticated write is refused
-  before it reports the api as up. Nothing is published outside the VM.
+- **Authentication is mandatory**; `agx honcho up` checks that a protected read without a key is
+  refused (and works with one) before it reports the api as up. Nothing is published outside the VM.
 - **The database is on an internal network** only the Honcho api and deriver join; agents and other
   services can't reach it.
 - **Secrets are split by service**: the database container gets only its password; the provider
@@ -116,7 +116,9 @@ locked down beyond the other sibling services:
   for.
 
 Separate peers per person are attribution, not privacy: anything in an agent's Honcho workspace is
-reachable through that agent.
+reachable through that agent. The same holds without Honcho: Hermes' own search over past
+conversations reaches every person's chats, and in a pilot it was the bigger leak path. See
+[Memory and privacy in a shared agent](/agx/concepts/memory-and-privacy/).
 
 ### 7. Compose-file mutation
 

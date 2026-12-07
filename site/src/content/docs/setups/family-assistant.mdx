@@ -74,6 +74,15 @@ If you want channel-aware persona switching, you have four options:
 - **One bot, several profiles, multiplexed routing** (`profile_routes`): one container, one bot token, a profile per channel or chat. Each persona gets its own state and secrets, but they share a trust level (see above).
 - **Separate bot users + separate toolkit agents** — one container per persona, each with its own Mattermost bot user. Use this when the personas really are different agents with different skills, different LLM, or different data-blast-radius needs.
 
+## Memory shared between family members
+
+One agent that talks to several people remembers what each of them told it, and can be made to look
+it up for anyone: through Hermes' own search over past conversations, its notes, and Honcho's tools
+if it is connected. Per-person memory (Honcho) keeps ordinary answers about the person who asks,
+but none of this is a boundary. Before you put a whole family on one agent, read
+[Memory and privacy in a shared agent](/agx/concepts/memory-and-privacy/): it lists what each
+setting changes and what a pilot measured.
+
 ## Worked examples for the finance/family/health scenario
 
 - **A. Cheap default.** One `personal` container, one Mattermost bot, skills added on demand. Start here unless you have a reason not to.

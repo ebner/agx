@@ -35,6 +35,11 @@ you to review in chat with `/memory pending`, then
 means the agent has stopped learning. Raising the caps costs prompt
 tokens on every turn (roughly one token per 2.75 characters).
 
+**An agent shared by several people** puts these notes into every
+person's prompt, and Hermes' own search over past conversations reaches
+everyone's chats. What each backend and setting changes for who can learn
+what is in [Memory and privacy in a shared agent](/agx/concepts/memory-and-privacy/).
+
 **Since Hermes v0.22.0 the backends are catalog plugins**, not part of
 the image. For `holographic`, `enable` installs the plugin
 (`hermes plugins install holographic --yes-deps --enable`, as the

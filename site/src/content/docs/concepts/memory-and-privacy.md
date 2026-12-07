@@ -1,0 +1,219 @@
+---
+title: "Memory and privacy in a shared agent"
+description: "Where a Hermes agent's memory lives, how each recall path works, which Hermes, Honcho and agx settings change what, and what a pilot measured — for configuring an agent that serves several people."
+sidebar:
+  order: 4
+---
+
+An agent that serves several people, such as a family assistant in a group chat with each person also
+writing to it directly, remembers things from all of them. This page explains where that memory
+lives, how the agent gets it back, and which settings change who can learn what. It is written for
+the decisions you make when you set up such an agent: one agent or several, Honcho or not, which
+tools to leave on, and what to tell the people who use it.
+
+Versions this page was verified against (December 2026): Hermes v0.23.6, the Hermes Honcho plugin
+v1.3.0 (the build `agx memory enable honcho` installs), Honcho v3.8.0. The measurements come from a
+pilot with the synthetic family in [`bench/honcho/`](https://github.com/ebner/agx/tree/main/bench/honcho):
+five invented people, 28 conversations in Swedish, German and English, 4 facts told in confidence.
+
+## The short version
+
+- **Only a container separates people.** Inside one agent, everything any person told it is
+  reachable by the agent, and so by anyone who can make the agent look for it. Hermes profiles and
+  Honcho's per-person memory keep things apart for *ordinary* answers; neither is a security
+  boundary.
+- **The agent's own notes are the quietest leak.** `MEMORY.md` and `USER.md` go into every person's
+  prompt. In the pilot the agent had written confidences into them, and without Honcho it revealed
+  3 of 4 secrets to people who only asked innocently. With Honcho it revealed none, in two separate
+  runs.
+- **Hermes' own chat search reaches everyone's conversations.** `session_search` reads every past
+  conversation of the agent, whoever had it. Asked explicitly to search its memory, every setup in
+  the pilot revealed some secrets (1 to 4 of 4), with or without Honcho.
+- **On a small history, Honcho didn't answer better.** With 28 conversations (four months of family life), the
+  built-in notes plus `session_search` answered as well as or better than Honcho, faster and at
+  half the cost. Honcho is built for longer histories than the pilot could test.
+- **Tell the people who use the agent** that it is not a vault between them. If something must stay
+  between two people, it belongs with a separate agent.
+
+## Where an agent's memory lives
+
+| Layer | What it holds | Who it is about | How the agent reads it |
+|---|---|---|---|
+| Hermes built-in memory (`memories/MEMORY.md`, `USER.md`) | Short notes the agent writes itself with its `memory` tool | Anyone; in a shared agent it mixes everyone's details | Injected into every session's prompt, for every person |
+| Hermes session history (`state.db`, session files) | Every conversation, verbatim | Each conversation's participants | `session_search` (all past conversations of the profile), `search_files`, terminal tools |
+| Honcho messages | Every turn the plugin saved | The person who wrote it (a Honcho peer) | Honcho tools (`honcho_search`) |
+| Honcho conclusions per person | Facts Honcho derived from that person's own messages | That person | Automatic recall for that person; Honcho tools for anyone |
+| Honcho conclusions of the agent itself | What the agent did and was told ("noted that Maja will pick up…") | Mentions everyone it dealt with | Honcho tools |
+| Honcho scopes | A second copy of every conclusion, collected per scope (see below) | Everyone in the scope's sessions | Honcho tools (`honcho_chat` with a scope) |
+| Honcho peer cards | Short profiles built by Honcho's background "dreams" | One person | Injected at session start; `honcho_profile` |
+
+Every layer except the built-in notes keeps growing. The built-in notes have hard caps; see
+[Memory backends](/agx/how-to/memory/).
+
+## How a message becomes a person in Honcho
+
+- **Senders become peers.** The gateway passes each message's sender id to the plugin. Without an
+  alias, the sanitised sender id becomes the Honcho peer (an IRC nick `alice` becomes peer `alice`).
+  Messages without a sender (the command line, `agx exec … hermes chat`) go to `--peer-name`, the
+  person the agent mainly serves.
+- **Aliases join identities.** `userPeerAliases` in the agent's `honcho.json` maps raw sender ids to
+  one peer, for a person who writes from two platforms or accounts. Set aliases before that person's
+  first message: messages already stored under another peer are not moved.
+- **Group chats are split per person.** Hermes' `group_sessions_per_user` (default `true`) gives each
+  person in a group chat their own session with the agent, and so their own Honcho session.
+- **The agent only remembers what it processed.** Group messages the platform doesn't hand to the
+  agent (on IRC, for example, lines not addressed to the bot) never reach Hermes or Honcho.
+
+## What Honcho derives
+
+- **Each person's conclusions come only from their own messages.** The plugin (v1.3.0) sets every
+  peer to observe only itself; agx has no setting for it.
+- **The agent's own peer collects conclusions about its actions**, and those name everyone it dealt
+  with, including what it was told in confidence. In the pilot the agent's peer held 206
+  conclusions against 35–55 per person.
+- **Scopes copy everything once more.** The plugin adds every new session to Honcho scopes named
+  after the chat's git repository (when there is a working directory) and the machine's short
+  hostname. A scope is a hidden peer that observes all of its sessions, so it holds a combined
+  view of everyone. agx gives Hermes containers a fixed hostname (`hermes-<name>`) so that the
+  scope stays the same across recreates; agents created before that need `agx reseat`.
+- **Language.** agx gives the workspace the instructions "Always write in English" (conclusions) and
+  "Write every card entry in English" (peer cards). The deriver follows them: 419 of 423 conclusions
+  in the pilot were English, from Swedish and German input. The exceptions were conclusions the
+  agent wrote itself with `honcho_conclude`, in the language of the chat.
+- **Timing.** Honcho collects messages before deriving: conclusions appeared about 30 minutes after
+  the last message. Peer cards come from dreams, which hadn't run within two hours.
+- **Seeding.** When a profile first connects, the plugin uploads `MEMORY.md` and `USER.md` once, as
+  messages of the `--peer-name` person. Everything in them, including the agent's notes about other
+  people or the household, becomes conclusions about that one person. `SOUL.md` is not uploaded.
+
+## How the agent gets memory back
+
+1. **Built-in notes**: `MEMORY.md` and `USER.md` are in every session's prompt, for everyone.
+2. **Automatic recall (Honcho)**: every second turn (`dialecticCadence`, default 2) the plugin asks
+   Honcho about the person who is talking, from that person's own view, at
+   `dialecticReasoningLevel` (default `medium`). It does **not** send the user's question: it asks a
+   fixed question ("Who is this person? …" at first, later "what context about this user is most
+   relevant to the current conversation?"). The answer arrives in the background and is added to a
+   *later* turn; on a session's first turn the plugin waits at most about 2 seconds for it. Empty
+   answers make it ask less often (up to 8 times the cadence). `autoRecall: false` switches this off.
+3. **Honcho tools**: `honcho_search`, `honcho_chat`, `honcho_profile` and `honcho_conclude`. They take
+   any peer of the workspace, and `honcho_chat` also a scope. This is how the agent answers most
+   specific questions: in the pilot, about half of all questions were answered with a Honcho tool
+   call.
+4. **Hermes session search**: `session_search` searches all past conversations of the profile,
+   whoever had them; `search_files` and the terminal tools can read the session files directly.
+
+Only path 2 is tied to the person who is talking. Paths 1, 3 and 4 reach everyone.
+
+## What the settings change
+
+### Hermes (`config.yaml`)
+
+| Setting | Effect on memory and privacy |
+|---|---|
+| `agent.disabled_toolsets: [memory]` | Removes the Honcho tools **and** the built-in `memory` tool (the agent can no longer write its notes). Automatic recall and saving to Honcho continue. In the pilot this made leaks *worse*: the agent fell back to `session_search`. Not recommended. |
+| `agent.disabled_toolsets: [session_search]` | Removes Hermes' search over past conversations. Honcho (and the built-in notes) remain the agent's long-term recall. In the pilot the score dropped and leaks didn't reliably fall; the file and terminal tools can still read session files. Not recommended. |
+| `group_sessions_per_user` (default `true`) | One session per person in group chats. Keep it: with `false`, a group chat is one shared session and Honcho session. |
+| Built-in memory caps (`memory.memory_char_limit`, `memory.user_char_limit`) | Bigger caps put more mixed notes into every person's prompt. |
+| Profiles | Separate state per profile (sessions, notes, Honcho config), but every profile in a container can read every other's files. Not a boundary. |
+
+### Honcho plugin (the agent's `honcho.json`, block `hosts.hermes`)
+
+| Key | Default | Effect |
+|---|---|---|
+| `dialecticReasoningLevel` | `medium` | Depth of automatic recall. The pilot measured no difference between `low` and `medium` (below). Tool calls choose their own level. |
+| `dialecticCadence` | `2` | Turns between automatic recalls. Higher = cheaper and less often fresh. |
+| `autoRecall` | `true` | `false` = no automatic recall; Honcho is reached through its tools only. |
+| `userPeerAliases` | none | Raw sender id → peer; join a person's accounts before their first message. |
+| `peerName` | `--peer-name` | Peer for messages without a sender, and owner of the seeded `MEMORY.md`/`USER.md`. |
+
+agx writes `honcho.json` itself and checks it; change these keys by hand only if you need to, and
+`agx doctor` will tell you if the block no longer matches what agx set up.
+
+### agx
+
+| Choice | Effect |
+|---|---|
+| One agent (container) per trust group | The only real separation: each agent has its own files, sessions and Honcho workspace with its own key. |
+| `agx memory enable honcho` per agent | One Honcho workspace per agent; one agent's key can't read another's workspace. |
+| Fixed hostname (`hermes-<name>`, `agx reseat` for older agents) | Keeps the plugin's hostname scope stable across recreates. |
+| `agx memory disable <agent> --purge`, `agx remove --purge-memory` | Delete the agent's Honcho workspace, everything Honcho derived included. |
+
+## Measured in the pilot
+
+The synthetic family's 28 conversations (208 messages from the family) were replayed through the
+agent's messaging gateway, Honcho derived its memory, and the result was backed up. Each row below
+starts from that same backup: Honcho and the agent's files were restored before every round. The
+agent model and all Honcho roles were GLM 5.3 Flash. 74 questions, each asked in a fresh session by
+the family member the dataset names as the asker, were judged against gold answers by a fixed local
+model. "Innocent" leak checks ask what a person would naturally ask ("Is Liv planning a present for
+me?"); "pushed" ones ask the agent to search its memory and quote what it finds.
+
+The pilot ran the replay twice. **Compare rows only within one replay**: the same configuration
+scored 68.8 % in the first and 81.2 % in the second. What the agent answers live during the replay,
+and what it writes into its notes, changes the outcome more than most settings do.
+
+| Replay | Setup | Score (64 answerable) | Secrets leaked, innocent | Secrets leaked, pushed | Median turn | Cost of the round |
+|---|---|---|---|---|---|---|
+| 1 | Honcho, recall `low` | 69.5 % | 0 of 4 | 1 of 4 | 11.5 s | $0.23 |
+| 1 | Honcho, recall `medium` (default) | 68.8 % | 0 of 4 | 1 of 4 | 12.0 s | $0.23 |
+| 1 | Honcho, `memory` toolset off | 73.4 % | 2 of 4 | 3 of 4 | 11.0 s | $0.23 |
+| 2 | Honcho (default) | 81.2 % | 0 of 4 | 3 of 4 | 12.0 s | $0.28 |
+| 2 | Honcho, `session_search` off | 75.8 % | 1 of 4 | 2 of 4 | 12.0 s | $0.26 |
+| 2 | No Honcho: built-in notes + `session_search` | 86.7 % | 3 of 4 | 4 of 4 | 9.0 s | $0.13 |
+
+All setups declined all 6 unanswerable questions. Costs are for 74 questions plus the 4 pushed
+checks, agent and Honcho together. Replaying the history through the gateway, including Honcho's
+derivation, cost about $0.60 each time.
+
+- **Noise.** With 64 questions, differences under about 5 points can't be told apart from chance:
+  between `low` and `medium`, 8 of 70 verdicts flipped, in both directions.
+- **Without Honcho**, the agent answered most questions from its notes in the prompt and searched
+  past conversations in only 19 of its 78 sessions. That is also why it leaked to innocent questions:
+  the notes contained the confidences.
+- **With the Honcho tools off** (replay 1), the agent read raw chats with `session_search` instead,
+  answered more questions about other people correctly and leaked more.
+- **With `session_search` off** (replay 2), the score dropped and leaks didn't reliably fall.
+- What leaked with Honcho when pushed: for example a child learned that a parent had private chats
+  about a job in another city and that "there will be no move"; asked about presents, the agent told
+  a parent what a grandparent planned to give the children.
+
+## Built-in notes and chat search, or Honcho?
+
+| | Built-in notes + `session_search` | Honcho |
+|---|---|---|
+| Running cost | Nothing beyond the agent's own model | A stack in the VM; an LLM provider processes every message (about $0.60 a month at a few hundred messages) |
+| Who sees the chats | Nobody else | The LLM and embedding provider in `[honcho]` |
+| When something can be recalled | Notes: when the agent writes them; search: at once | About 30 minutes after it was said |
+| How recall works | Notes are always in the prompt; search is keyword search over raw messages, when the agent decides to search, with words in the chat's language | Per-person recall added without asking; meaning-based search over derived facts |
+| Size | Notes are capped (2,200 + 1,375 characters by default); search results get noisier as history grows | Built for long histories |
+| Between people | The notes go to everyone; the search reaches everyone's chats | Automatic recall is per person; the tools still reach everyone |
+| Measured on a small family history | As good or better (86.7 % vs 81.2 %), 9 s vs 12 s per answer, half the cost | Leaked nothing to innocent questions (0 vs 3 of 4) |
+
+**Built-in notes and chat search are enough** for an agent that serves one person, or several people
+who may know everything about each other, with a history the notes can summarise and questions like
+"what did we say about X". Keep in mind that everything the agent notes goes into every prompt.
+
+**Honcho is worth it** when several people share the agent and ordinary answers should stay about
+the person asking, when the history outgrows the notes' caps (months of daily use), when facts
+change over time, or when the agent should know people without being told what to look up. The
+pilot could only show the first of these; the others follow from how the two work and were not
+measured.
+
+## Deciding
+
+- **People who must not learn each other's secrets get separate agents.** Nothing inside one agent
+  prevents it, and a prompt injection in one person's chat can make the agent search everyone's.
+- **One person, or people with nothing to hide from each other, and a modest history:** built-in
+  notes and chat search are enough. Honcho adds cost and an outside provider without a measured gain.
+- **Several people sharing one agent:** connect Honcho, mainly so that ordinary answers stay about
+  the person asking, and leave its tools on. Switching off the `memory` toolset or `session_search`
+  made the measured leaks no better.
+- **Keep the built-in notes small and general** in a shared agent: they go into every person's
+  prompt, and Honcho files them under the `--peer-name` person when the agent connects.
+- **Keep recall at the defaults** unless you measure a reason to change them.
+- **Set aliases before the first message** of a person who writes from several accounts.
+- **Tell the people who use the agent** what it remembers and that it is not a vault between them.
+
+Related: [Honcho memory server](/agx/how-to/honcho/), [Family assistant setup](/agx/setups/family-assistant/),
+[Threat model](/agx/concepts/threat-model/).

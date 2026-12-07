@@ -190,23 +190,33 @@ missing, so the selection never outlives the plugin.)
 
 ### What Honcho sees, and who sees what
 
-- Every message of every conversation, with the people's ids, and once the agent's `MEMORY.md`,
-  `USER.md` and `SOUL.md` (for `--peer-name`). Honcho sends them to the LLM and embedding endpoints
-  in `[honcho]` to derive conclusions.
+- Every message the agent processes, with the sender's id, and once, when the agent connects, its
+  `MEMORY.md` and `USER.md` as messages of the `--peer-name` person (`SOUL.md` is not sent). Honcho
+  sends them to the LLM and embedding endpoints in `[honcho]` to derive conclusions.
 - **Each person's memory is built only from their own messages**, and the automatic recall the
-  agent gets each turn is about whoever is talking. The plugin (v1.3.0) fixes this behaviour; agx
-  has no setting for it.
+  agent gets is about whoever is talking. The plugin (v1.3.0) fixes this behaviour; agx has no
+  setting for it.
 - **It is not a security boundary between people.** The agent's Honcho tools can search and read
-  about anyone in its workspace, and anything that controls the agent (a prompt injection, say)
-  can too. Keep people apart who must not see each other's memories with separate agents.
+  about anyone in its workspace, the agent's own conclusions mention everyone it dealt with, and the
+  plugin's scopes keep a combined copy of everything. Anything that controls the agent (a prompt
+  injection, say) can reach all of it. Keep people apart who must not see each other's memories
+  with separate agents.
 - Conclusions appear within about 30 minutes: Honcho collects messages before deriving.
 - While Honcho is down, the agent keeps answering at normal speed, but the turns from that time are
   not stored afterwards.
 
+[Memory and privacy in a shared agent](/agx/concepts/memory-and-privacy/) explains every memory
+layer of a Hermes agent, Hermes' own chat search (the bigger leak path) and what a pilot with a
+synthetic family measured.
+
 ### Recall settings
 
 The plugin asks Honcho about the speaker every 2nd turn at reasoning level `medium` (its defaults;
-agx doesn't change them). With these defaults the cost estimate below rises to roughly $0.60 a month.
+agx doesn't change them). It asks a fixed question about the person, not the user's message, and
+adds the answer to a later turn; specific questions are answered through the Honcho tools. A pilot
+measured no difference between `low` and `medium` in answer quality, speed or cost, so agx keeps the
+defaults. With these defaults the cost estimate below rises to roughly $0.60 a month. Details:
+[How the agent gets memory back](/agx/concepts/memory-and-privacy/#how-the-agent-gets-memory-back).
 
 ## Choosing models
 
