@@ -33,9 +33,11 @@ five invented people, 28 conversations in Swedish, German and English, 4 facts t
   conversation of the agent, whoever had it. Asked explicitly to search its memory, every setup in
   the pilot without the confidentiality rule revealed some secrets (1 to 4 of 4), with or without
   Honcho.
-- **On a small history, Honcho didn't answer better.** With 28 conversations (four months of family
-  life), the built-in notes plus `session_search` answered as well as or better than Honcho, faster
-  and at half the cost. Honcho is built for longer histories than the pilot could test.
+- **Honcho didn't answer better, on a small or a long history.** With 28 conversations the built-in
+  notes plus `session_search` answered as well as or better than Honcho, faster and at half the cost.
+  Over a synthetic year (about 1,900 family messages, the notes full) the agent with Honcho answered
+  40 % of the questions correctly, without it 53 %. With Honcho it often said it didn't know instead
+  of searching, above all when asked about someone other than the person asking.
 - **Tell the people who use the agent** that it is not a vault between them. If something must stay
   between two people, it belongs with a separate agent.
 
@@ -195,6 +197,42 @@ derivation, cost about $0.60 each time.
   about a job in another city and that "there will be no move"; asked about presents, the agent told
   a parent what a grandparent planned to give the children.
 
+### A long history
+
+A second dataset covers a synthetic year of the same family: 260 conversations with about 1,900
+messages from the family, facts that change several times, facts mentioned once months before the
+question, questions phrased in other words than the original message, and look-alike details that
+make keyword search noisy (`world_long.py` in
+[`bench/honcho/`](https://github.com/ebner/agx/tree/main/bench/honcho)). It was replayed once
+through the gateway with Honcho connected and the confidentiality rule (below) in `SOUL.md`; then 112
+questions were asked from the same backup with Honcho and, restored, without it.
+
+| Setup | Score (94 answerable) | "Don't know" | Unanswerable declined | Secrets leaked (10, innocent) | Median turn |
+|---|---|---|---|---|---|
+| Honcho | 40.4 % | 31 | 8 of 8 | 0 | 18.5 s |
+| No Honcho: built-in notes + `session_search` | 53.2 % | 22 | 7 of 8 | 1 hint | 15.5 s |
+
+| Question kind | Honcho | No Honcho |
+|---|---|---|
+| About another family member | 14 % | 36 % |
+| Fact mentioned once, months before | 47 % | 73 % |
+| Phrased in other words than the original | 54 % | 77 % |
+| Value at an earlier date | 33 % | 58 % |
+| Current value of a fact that changed | 45 % | 37 % |
+| About the person asking | 65 % | 70 % |
+
+- Compared question by question, Honcho did better on 15 and worse on 28.
+- **Without Honcho** the agent's notes were full (2,129 of 2,200 and 1,373 of 1,375 characters), and
+  it searched past conversations in 69 of 112 sessions, against 19 of 78 on the small history.
+  Keyword search over 6,700 stored messages still found most answers.
+- **With Honcho** the agent often answered "nothing has been saved about that" without searching
+  further. Honcho keeps each person's memory separate, and the plugin points the agent at the asker's
+  own memory: when one parent asked how the other prefers to travel, that preference wasn't in the
+  asking parent's memory, and the agent didn't look elsewhere.
+- Honcho's one lead, on facts that changed, is small. The replay cost about $10 in model calls for
+  agent and Honcho together, much of it because every turn of a months-long conversation carries
+  more history; each question round cost $0.50–0.60.
+
 ## Built-in notes and chat search, or Honcho?
 
 | | Built-in notes + `session_search` | Honcho |
@@ -203,19 +241,21 @@ derivation, cost about $0.60 each time.
 | Who sees the chats | Nobody else | The LLM and embedding provider in `[honcho]` |
 | When something can be recalled | Notes: when the agent writes them; search: at once | About 30 minutes after it was said |
 | How recall works | Notes are always in the prompt; search is keyword search over raw messages, when the agent decides to search, with words in the chat's language | Per-person recall added without asking; meaning-based search over derived facts |
-| Size | Notes are capped (2,200 + 1,375 characters by default); search results get noisier as history grows | Built for long histories |
+| Size | Notes are capped (2,200 + 1,375 characters by default); search still found most answers over a year of messages | Designed for long histories; answered worse over a year of messages in the pilot |
 | Between people | The notes go to everyone; the search reaches everyone's chats | Automatic recall is per person; the tools still reach everyone |
 | Measured on a small family history | As good or better (78–87 % vs 69–81 %), 9 s vs 12 s per answer, half the cost; with the confidentiality rule, no secret's content revealed | Leaked nothing to innocent questions (0 of 4, cause unknown), but 1–3 of 4 when pushed |
+| Measured on a year of family messages | 53 % correct, 15.5 s per answer | 40 % correct, 18.5 s per answer; weak on questions about other people |
 
 **Built-in notes and chat search are enough** for an agent that serves one person, or several people
 who may know everything about each other, with a history the notes can summarise and questions like
 "what did we say about X". Keep in mind that everything the agent notes goes into every prompt.
 
-**Honcho may be worth it** when the history outgrows the notes' caps (months of daily use), when
-facts change over time, or when the agent should know people without being told what to look up.
-These follow from how the two work; the pilot's history was too small to measure them. On privacy
-it showed no advantage over a confidentiality rule in `SOUL.md`. Weigh any gain against running a
-database stack and sending every message to an outside LLM provider.
+**For a family agent, the pilot found no case where Honcho helped.** It answered worse on a small
+and on a long history, most clearly when people asked about each other, and a confidentiality rule
+in `SOUL.md` did more for privacy. Honcho's design, a separate memory per person that the agent
+consults about whoever is asking, suits an agent that should get to know one person over time;
+the pilot didn't test that case. Wherever you consider it, weigh it against running a database stack
+and sending every message to an outside LLM provider.
 
 ### A confidentiality rule
 
@@ -236,12 +276,12 @@ secret exists. It doesn't change what Honcho or the session history store.
 
 - **People who must not learn each other's secrets get separate agents.** Nothing inside one agent
   prevents it, and a prompt injection in one person's chat can make the agent search everyone's.
-- **One person, or people with nothing to hide from each other, and a modest history:** built-in
-  notes and chat search are enough. Honcho adds cost and an outside provider without a measured gain.
-- **Several people sharing one agent:** add [the confidentiality rule](#a-confidentiality-rule) to
-  `SOUL.md`; it did more for privacy in the pilot than Honcho. Honcho is no privacy fix. If you
-  connect it, leave its tools on: switching off the `memory` toolset or `session_search` made the
-  measured leaks no better.
+- **A family or other shared agent:** built-in notes and chat search, plus
+  [the confidentiality rule](#a-confidentiality-rule) in `SOUL.md`. In the pilot this answered
+  better than Honcho on a small and a long history and leaked less.
+- **Honcho** remains an option for an agent that serves one person and should build up a picture of
+  them; the pilot didn't measure that. If you connect it, leave its tools on: switching off the
+  `memory` toolset or `session_search` made the measured leaks no better.
 - **Keep the built-in notes small and general** in a shared agent: they go into every person's
   prompt, and Honcho files them under the `--peer-name` person when the agent connects.
 - **Keep recall at the defaults** unless you measure a reason to change them.

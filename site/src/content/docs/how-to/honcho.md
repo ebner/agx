@@ -13,6 +13,14 @@ per VM, shared by the agents in it.
 `agx memory enable honcho <agent>` connects a Hermes agent to it (see
 [Connect an agent](#connect-an-agent)); until then nothing sends Honcho any data.
 
+:::caution[Measure before you rely on it]
+In a pilot with a synthetic family, an agent with Honcho answered *worse* than the same agent with
+Hermes' built-in memory and chat search, on a small history and on a year of messages, and it did
+not keep secrets better than a one-line instruction in `SOUL.md`. See
+[Memory and privacy in a shared agent](/agx/concepts/memory-and-privacy/) before you connect a
+family or other shared agent.
+:::
+
 ```bash
 agx honcho set-key            # store the LLM provider key (stdin or hidden prompt)
 agx honcho up                 # install and start (first run: database + schema)
