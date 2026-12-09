@@ -33,7 +33,9 @@ unattended: it stages the change under `/opt/data/pending/memory/` for
 you to review in chat with `/memory pending`, then
 `/memory approve <id>` or `/memory reject <id>`. A queue nobody reviews
 means the agent has stopped learning. Raising the caps costs prompt
-tokens on every turn (roughly one token per 2.75 characters).
+tokens on every turn (roughly one token per 2.75 characters). What the
+caps did over a year of synthetic family messages, and sizes to start
+from, are in [Sizing the built-in notes](/agx/concepts/memory-and-privacy/#sizing-the-built-in-notes).
 
 **An agent shared by several people** puts these notes into every
 person's prompt, and Hermes' own search over past conversations reaches

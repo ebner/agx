@@ -14,7 +14,11 @@ tools to leave on, and what to tell the people who use it.
 Versions this page was verified against (December 2026): Hermes v0.23.6, the Hermes Honcho plugin
 v1.3.0 (the build `agx memory enable honcho` installs), Honcho v3.8.0. The measurements come from a
 pilot with the synthetic family in [`bench/honcho/`](https://github.com/ebner/agx/tree/main/bench/honcho):
-five invented people, 28 conversations in Swedish, German and English, 4 facts told in confidence.
+five invented people writing in Swedish, German and English, once with 28 conversations (four facts
+told in confidence) and once with a year of 260 conversations (ten confidences).
+
+If you only want the outcome, read [The short version](#the-short-version) and
+[Recommended setups](#recommended-setups).
 
 ## The short version
 
@@ -120,7 +124,7 @@ Only path 2 is tied to the person who is talking. Paths 1, 3 and 4 reach everyon
 | `agent.disabled_toolsets: [memory]` | Removes the Honcho tools **and** the built-in `memory` tool (the agent can no longer write its notes). Automatic recall and saving to Honcho continue. In the pilot this made leaks *worse*: the agent fell back to `session_search`. Not recommended. |
 | `agent.disabled_toolsets: [session_search]` | Removes Hermes' search over past conversations. Honcho (and the built-in notes) remain the agent's long-term recall. In the pilot the score dropped and leaks didn't reliably fall; the file and terminal tools can still read session files. Not recommended. |
 | `group_sessions_per_user` (default `true`) | One session per person in group chats. Keep it: with `false`, a group chat is one shared session and Honcho session. |
-| Built-in memory caps (`memory.memory_char_limit`, `memory.user_char_limit`) | Bigger caps put more mixed notes into every person's prompt. |
+| Built-in memory caps (`memory.memory_char_limit`, `memory.user_char_limit`) | How much the agent can keep in the notes that are in every prompt. See [Sizing the built-in notes](#sizing-the-built-in-notes). |
 | Profiles | Separate state per profile (sessions, notes, Honcho config), but every profile in a container can read every other's files. Not a boundary. |
 
 ### Honcho plugin (the agent's `honcho.json`, block `hosts.hermes`)
@@ -257,6 +261,33 @@ consults about whoever is asking, suits an agent that should get to know one per
 the pilot didn't test that case. Wherever you consider it, weigh it against running a database stack
 and sending every message to an outside LLM provider.
 
+### Sizing the built-in notes
+
+The notes (`MEMORY.md`, `USER.md`) are the only memory that is in every prompt without the agent
+having to look anything up. Hermes caps them at 2,200 and 1,375 characters by default
+(`memory.memory_char_limit`, `memory.user_char_limit` in `config.yaml`).
+
+- **On a short history the defaults were enough.** The agent answered most questions from its notes
+  (it searched in 19 of 78 sessions), quickly and mostly correctly.
+- **Over a year the notes filled up**, to within a few characters, and the agent searched in 69 of
+  112 sessions. Search still found most answers, but the agent did worst on the *current* value of
+  facts that had changed (37 %): keyword search finds the old and the new value side by side, and the
+  full notes no longer held the current one.
+- **Bigger caps** should help there: current schedules, plans and preferences stay in the prompt. The
+  pilot did not measure that. What bigger caps cost: about one prompt token per 2.75 characters on
+  every turn (the defaults are about 1,300 tokens; 6,000 + 3,000 characters about 3,300), and more
+  content that everyone who talks to the agent sees, which is one more reason for the confidentiality
+  rule below.
+- **Full notes stop changing on their own.** Once the notes are full, new facts need an existing entry
+  shortened or removed, and Hermes stages such changes for you to approve in chat (`/memory pending`,
+  then `/memory approve <id>` or `/memory reject <id>`; see [Memory backends](/agx/how-to/memory/)). If
+  nobody reviews them, the notes stay as they are: an agent with full notes can keep answering, but
+  from an older picture.
+
+For a long-lived agent that several people use, caps around two to three times the defaults are a
+reasonable start (for example 6,000 and 3,000), together with a look at `/memory pending` now and then.
+Raise them further only when you can see the notes overflowing and the cost per turn is acceptable.
+
 ### A confidentiality rule
 
 For an agent several people talk to, with or without Honcho, add an instruction like this to its
@@ -272,21 +303,35 @@ declines to relay them. It is an instruction to a language model, not access con
 injection or a persistent person can still get around it, and the agent may still admit that a
 secret exists. It doesn't change what Honcho or the session history store.
 
-## Deciding
+## Recommended setups
 
-- **People who must not learn each other's secrets get separate agents.** Nothing inside one agent
-  prevents it, and a prompt injection in one person's chat can make the agent search everyone's.
-- **A family or other shared agent:** built-in notes and chat search, plus
-  [the confidentiality rule](#a-confidentiality-rule) in `SOUL.md`. In the pilot this answered
-  better than Honcho on a small and a long history and leaked less.
-- **Honcho** remains an option for an agent that serves one person and should build up a picture of
-  them; the pilot didn't measure that. If you connect it, leave its tools on: switching off the
-  `memory` toolset or `session_search` made the measured leaks no better.
-- **Keep the built-in notes small and general** in a shared agent: they go into every person's
-  prompt, and Honcho files them under the `--peer-name` person when the agent connects.
-- **Keep recall at the defaults** unless you measure a reason to change them.
-- **Set aliases before the first message** of a person who writes from several accounts.
-- **Tell the people who use the agent** what it remembers and that it is not a vault between them.
+### One person
+
+A personal assistant or a coding agent. Hermes' defaults: built-in notes and `session_search`. Raise the note caps for an agent that will
+run for months. Honcho is designed for getting to know one person over time, but the pilot didn't
+test that case; measure on your own history before you rely on it.
+
+### A family or group that shares its news
+
+One agent in a group chat, with each person also writing to it directly. Built-in notes and `session_search`, the [confidentiality rule](#a-confidentiality-rule) in
+`SOUL.md` from the first message, note caps around 6,000 and 3,000 characters, and
+`group_sessions_per_user` left at `true`. Look at `/memory pending` now and then. In the pilot this
+answered better than Honcho, on a small and a long history, and leaked least.
+
+### People who keep secrets from each other
+
+Different households, a teenager's private health questions, work and family. Separate agents, one per trust group. Nothing inside one agent prevents a leak, and a prompt
+injection in one person's chat can make the agent search everyone's.
+
+### If you connect Honcho anyway
+
+Keep its tools on (switching off the `memory` toolset or `session_search` made the measured leaks no
+better), keep recall at the defaults, set aliases before a person's first message, and give the
+agent a fixed hostname (`agx reseat` for agents created before agx set one).
+
+### In every case
+
+Tell the people who use the agent what it remembers, and that it is not a vault between them.
 
 Related: [Honcho memory server](/agx/how-to/honcho/), [Family assistant setup](/agx/setups/family-assistant/),
 [Threat model](/agx/concepts/threat-model/).
