@@ -10,7 +10,7 @@
 **Documentation: https://ebner.github.io/agx/**
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ebner/agx/main/site/src/assets/diagrams/hero.svg" width="900" alt="Architecture: the agx CLI on your host drives one VM, the outer trust boundary. Inside it, rootless Docker runs one container per agent, the inner boundary, plus optional Firecrawl and local inference services. The host data dir, mounted into the VM, holds all agent state and is covered by your host backup. An optional tailscaled puts the VM on your tailnet.">
+  <img src="https://raw.githubusercontent.com/ebner/agx/main/site/src/assets/diagrams/hero.svg" width="900" alt="Architecture: the agx CLI on your host drives one VM, the outer trust boundary. Inside it, rootless Docker runs one container per agent, the inner boundary, plus optional Firecrawl, local inference and Honcho memory services. The host data dir, mounted into the VM, holds all agent state and is covered by your host backup. An optional tailscaled puts the VM on your tailnet.">
 </p>
 
 The CLI runs on your host and drives one VM, the outer trust boundary. Inside it, rootless Docker runs one container per agent (the inner boundary), plus optional sibling services such as self-hosted Firecrawl and local inference. All agent state lives in one host directory, mounted into the VM, so your existing backup covers it.

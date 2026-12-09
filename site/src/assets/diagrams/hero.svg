@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" class="agx-diagram" viewBox="0 0 1000 600" width="1000" height="600" role="img" aria-labelledby="agx-hero-title agx-hero-desc">
   <title id="agx-hero-title">agx architecture</title>
-  <desc id="agx-hero-desc">The agx CLI runs on your host and drives one VM, the outer trust boundary. Inside the VM, rootless Docker runs one container per agent, the inner trust boundary, plus optional sibling services: self-hosted Firecrawl and local inference. The host data directory is mounted into the VM and holds all agent state, so the host backup covers it. Agents reach LLM APIs and chat platforms outbound; an optional tailscaled service puts the VM on your tailnet.</desc>
+  <desc id="agx-hero-desc">The agx CLI runs on your host and drives one VM, the outer trust boundary. Inside the VM, rootless Docker runs one container per agent, the inner trust boundary, plus optional sibling services: self-hosted Firecrawl, local inference and the Honcho memory server. The host data directory is mounted into the VM and holds all agent state, so the host backup covers it. Agents reach LLM APIs and chat platforms outbound; an optional tailscaled service puts the VM on your tailnet.</desc>
   <style>
     .agx-diagram { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --line:#c9d1d9; --card:#f6f8fa; --accent:#0f766e; --accent-soft:#e3f4f1; }
     @media (prefers-color-scheme: dark) { .agx-diagram { --bg:#17181c; --fg:#e6edf3; --muted:#9ba5b0; --line:#3d444d; --card:#22252b; --accent:#2dd4bf; --accent-soft:#12302c; } }
@@ -86,15 +86,20 @@
 
   <text class="agx-label" x="320" y="346">ONE CONTAINER PER AGENT · INNER BOUNDARY</text>
 
-  <rect class="agx-opt" x="320" y="364" width="200" height="92" rx="8"/>
-  <text class="agx-n" x="336" y="390">Firecrawl</text>
-  <text class="agx-s" x="336" y="411">self-hosted web search</text>
-  <text class="agx-s" x="336" y="430">and scraping (opt-in)</text>
+  <rect class="agx-opt" x="320" y="364" width="130" height="92" rx="8"/>
+  <text class="agx-n" x="334" y="390">Firecrawl</text>
+  <text class="agx-s" x="334" y="411">web search and</text>
+  <text class="agx-s" x="334" y="430">scraping, opt-in</text>
 
-  <rect class="agx-opt" x="530" y="364" width="200" height="92" rx="8"/>
-  <text class="agx-n" x="546" y="390">Local inference</text>
-  <text class="agx-s" x="546" y="411">Ollama, llama.cpp</text>
-  <text class="agx-s" x="546" y="430">(opt-in)</text>
+  <rect class="agx-opt" x="460" y="364" width="130" height="92" rx="8"/>
+  <text class="agx-n" x="474" y="390">Inference</text>
+  <text class="agx-s" x="474" y="411">Ollama and</text>
+  <text class="agx-s" x="474" y="430">llama.cpp, opt-in</text>
+
+  <rect class="agx-opt" x="600" y="364" width="130" height="92" rx="8"/>
+  <text class="agx-n" x="614" y="390">Honcho</text>
+  <text class="agx-s" x="614" y="411">memory server,</text>
+  <text class="agx-s" x="614" y="430">opt-in</text>
 
   <rect class="agx-opt" x="306" y="490" width="236" height="62" rx="8"/>
   <text class="agx-n" x="322" y="516">tailscaled (opt-in)</text>
