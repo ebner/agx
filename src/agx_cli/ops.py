@@ -227,7 +227,7 @@ def doctor(
             _check_hermes_credential_pool(cfg, svc, agent_name, report)
             _check_profile_gateways(cfg, svc, agent_name, report)
             _check_web_access(cfg, svc, agent_name, report)
-            _check_default_plugins(cfg, svc, agent_name, report)
+            _check_hermes_homes(cfg, svc, agent_name, report)
 
     if emit:
         _emit_doctor_table(report)
@@ -273,6 +273,10 @@ def _compose_exec_in_vm_argv(
     ``env`` maps environment variables to inject via ``-e KEY=VALUE``
     on the ``compose exec`` subcommand.
     """
+    if as_root and svc.startswith("hermes-"):
+        # Root-owned dirs only; the image PATH of older Hermes images (and
+        # agx's old pin) lists the agent-writable /opt/data/.local/bin.
+        env = {"PATH": compose.HERMES_ROOT_PATH, **(env or {})}
     env_args: list[str] = []
     for key, value in (env or {}).items():
         env_args += ["-e", f"{key}={value}"]
@@ -1394,12 +1398,13 @@ def _check_codex_auth(cfg: AgentsConfig, report: DoctorReport) -> None:
         report.add("codex_auth", "ok", f"expires in {delta.days} day(s)")
 
 
-# Hermes >= v0.23.5 records the catalog "default" plugins it installed on
-# its own under `_default_plugins_installed` in each profile's config.yaml.
-# One pass as the runtime user over the default home and every profile:
-# which recorded defaults still have a plugin directory, plus the
+# One pass as the runtime user over the default home and every named
+# profile, for the checks of agx's defaults inside the agent: which catalog
+# "default" plugins Hermes (>= v0.23.5) recorded under
+# `_default_plugins_installed` still have a plugin directory, what
+# `web.keyless_fallback` is set to (absent = Hermes' default, on), and the
 # container's HERMES_DISABLE_LAZY_INSTALLS (agx's fragment sets it).
-_DEFAULT_PLUGINS_PROBE = """\
+_HERMES_HOMES_PROBE = """\
 import glob, json, os
 try:
     from yaml import safe_load
@@ -1424,18 +1429,54 @@ for profile, home in homes:
     except Exception as e:
         out["homes"].append({"profile": profile, "error": type(e).__name__})
         continue
-    recorded = doc.get("_default_plugins_installed") if isinstance(doc, dict) else None
+    if not isinstance(doc, dict):
+        doc = {}
+    recorded = doc.get("_default_plugins_installed")
     names = [n for n in recorded or [] if isinstance(n, str) and "/" not in n and n not in (".", "..")]
     present = [n for n in names if os.path.isdir(os.path.join(home, "plugins", n))]
-    out["homes"].append({"profile": profile, "present": present})
+    web = doc.get("web") if isinstance(doc.get("web"), dict) else {}
+    keyless = web.get("keyless_fallback") if "keyless_fallback" in web else None
+    out["homes"].append({"profile": profile, "present": present, "keyless": keyless})
 print(json.dumps(out))
 """
 
 _TRUTHY_ENV: Final = frozenset({"1", "true", "yes"})
 
 
-def _check_default_plugins(
-    cfg: AgentsConfig, svc: str, agent_name: str, report: DoctorReport
+def _check_hermes_homes(cfg: AgentsConfig, svc: str, agent_name: str, report: DoctorReport) -> None:
+    """Run :data:`_HERMES_HOMES_PROBE` once and report
+    ``<name>.default_plugins`` and ``<name>.web_keyless``. Silent when the
+    container isn't running (``container`` reports that)."""
+    result = mp.exec_in_vm(
+        cfg.vm.name,
+        *_compose_exec_in_vm_argv(cfg, svc, "python3", "-c", _HERMES_HOMES_PROBE, no_tty=True),
+        check=False,
+    )
+    if result.returncode != 0:
+        if compose_runner.container_down(result.stderr):
+            return
+        failure = f"probe failed: {(result.stderr or '').strip() or 'rc=' + str(result.returncode)}"
+    else:
+        try:
+            probe = json.loads((result.stdout or "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            probe = {"error": "probe printed no result"}
+        if isinstance(probe, dict) and not probe.get("error"):
+            homes = [h for h in probe.get("homes") or [] if isinstance(h, dict)]
+            _report_default_plugins(agent_name, probe.get("env"), homes, report)
+            _report_web_keyless(agent_name, homes, report)
+            return
+        failure = f"probe failed: {probe.get('error') if isinstance(probe, dict) else probe}"
+    report.add(f"{agent_name}.default_plugins", "warn", failure)
+    report.add(f"{agent_name}.web_keyless", "warn", failure)
+
+
+def _where(profile: object) -> str:
+    return f"profile {profile!r}" if profile else "default profile"
+
+
+def _report_default_plugins(
+    agent_name: str, env: object, homes: list[dict[str, object]], report: DoctorReport
 ) -> None:
     """Warn about catalog plugins Hermes installed without being asked.
 
@@ -1445,41 +1486,11 @@ def _check_default_plugins(
     turns that off with ``HERMES_DISABLE_LAZY_INSTALLS=1``; this check
     names agents still without it (``agx reseat``) and the defaults
     already installed, with the commands to remove them. agx never
-    removes them itself: a user may have started using one. Silent when
-    the container isn't running (``container`` reports that), and ``ok``
-    when the user deliberately turned unattended installs back on.
+    removes them itself: a user may have started using one. ``ok`` when
+    the user deliberately turned unattended installs back on.
     """
-    result = mp.exec_in_vm(
-        cfg.vm.name,
-        *_compose_exec_in_vm_argv(cfg, svc, "python3", "-c", _DEFAULT_PLUGINS_PROBE, no_tty=True),
-        check=False,
-    )
     check = f"{agent_name}.default_plugins"
-    if result.returncode != 0:
-        err = (result.stderr or "").lower()
-        if compose_runner.container_down(err):
-            return
-        report.add(
-            check,
-            "warn",
-            f"probe failed: {(result.stderr or '').strip() or 'rc=' + str(result.returncode)}",
-        )
-        return
-    try:
-        probe = json.loads((result.stdout or "").strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        report.add(check, "warn", "probe printed no result")
-        return
-    if not isinstance(probe, dict) or probe.get("error"):
-        report.add(
-            check,
-            "warn",
-            f"probe failed: {probe.get('error') if isinstance(probe, dict) else probe}",
-        )
-        return
-
-    env = probe.get("env")
-    if env is not None and env.strip().lower() not in _TRUTHY_ENV:
+    if isinstance(env, str) and env.strip().lower() not in _TRUTHY_ENV:
         report.add(
             check,
             "ok",
@@ -1487,22 +1498,19 @@ def _check_default_plugins(
             "set outside agx's defaults)",
         )
         return
-
     problems: list[str] = []
     if env is None:
         problems.append(
             "Hermes may install catalog plugins on its own in this container; "
             f"`agx reseat {agent_name}` turns that off"
         )
-    for home in probe.get("homes") or []:
-        if not isinstance(home, dict):
-            continue
+    for home in homes:
         profile = home.get("profile")
-        where = f"profile {profile!r}" if profile else "default profile"
         if home.get("error"):
-            problems.append(f"{where}: config.yaml unreadable ({home['error']})")
+            problems.append(f"{_where(profile)}: config.yaml unreadable ({home['error']})")
             continue
-        present = [n for n in home.get("present") or [] if isinstance(n, str)]
+        raw = home.get("present")
+        present = [n for n in raw if isinstance(n, str)] if isinstance(raw, list) else []
         if not present:
             continue
         flag = f" -p {profile}" if profile else ""
@@ -1510,13 +1518,58 @@ def _check_default_plugins(
             f"`agx exec {agent_name} -- hermes{flag} plugins remove {n}`" for n in present
         )
         problems.append(
-            f"{where}: Hermes installed {', '.join(present)} without being asked "
+            f"{_where(profile)}: Hermes installed {', '.join(present)} without being asked "
             f"(remove unless you use them: {cmds})"
         )
     if problems:
         report.add(check, "warn", ui.sanitize_terminal("\n".join(problems)))
     else:
         report.add(check, "ok", "no plugins installed without being asked")
+
+
+def _report_web_keyless(
+    agent_name: str, homes: list[dict[str, object]], report: DoctorReport
+) -> None:
+    """Warn per profile where Hermes' anonymous web-search fallback is on
+    by default (``web.keyless_fallback`` unset).
+
+    With it on, an agent without its own web backend sends searches and
+    page fetches to anonymous public services (exa, parallel, Firecrawl's
+    cloud, keenable), and a failed call of a configured backend is retried
+    there once (``web.keyless_rescue``). agx sets ``false`` at create and
+    reseat; a profile created later starts without it. A value the user
+    set explicitly is respected (``ok``).
+    """
+    check = f"{agent_name}.web_keyless"
+    unset: list[str] = []
+    chosen: list[str] = []
+    for home in homes:
+        if home.get("error"):
+            continue  # default_plugins reports the unreadable file
+        profile = home.get("profile")
+        keyless = home.get("keyless")
+        if keyless is None:
+            flag = f" -p {profile}" if profile else ""
+            unset.append(
+                f"{_where(profile)}: `agx exec {agent_name} -- hermes{flag} config set "
+                "web.keyless_fallback false`"
+            )
+        elif keyless is True:
+            chosen.append(_where(profile))
+    if unset:
+        report.add(
+            check,
+            "warn",
+            ui.sanitize_terminal(
+                "anonymous public web search is on (Hermes' default; also retries failed "
+                "searches of your own backend there). Turn it off per profile, or all at once "
+                f"with `agx reseat {agent_name}`:\n" + "\n".join(unset)
+            ),
+        )
+    elif chosen:
+        report.add(check, "ok", f"on by your choice in {', '.join(chosen)}")
+    else:
+        report.add(check, "ok", "anonymous public web search off")
 
 
 _CREDENTIAL_BAD_STATUSES: Final = frozenset({"exhausted", "dead"})

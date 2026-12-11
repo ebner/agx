@@ -23,7 +23,7 @@ from agx_cli import compose, compose_runner, mp, permissions, ui
 from agx_cli import config as cfg_mod
 from agx_cli.compose import HERMES_IMAGE_BASE, OPENCLAW_IMAGE_BASE
 from agx_cli.config import AgentsConfig
-from agx_cli.errors import RuntimeFailure, UserError
+from agx_cli.errors import HealthCheckFailure, RuntimeFailure, UserError
 from agx_cli.journal import Journal
 
 AGENT_TYPES = ("hermes", "openclaw")
@@ -272,6 +272,7 @@ def create(
                         from agx_cli.memory import honcho as memory_honcho
 
                         memory_honcho.reconcile_best_effort(cfg, name)
+                    apply_hermes_config_defaults(cfg, name, svc)
             elif phase == "setup_done":
                 _run_agent_setup(cfg, svc, agent_type)
             journal.advance(phase)
@@ -352,6 +353,32 @@ def _resolve_create_tag(
             "be resolved; pass --image-tag or re-run `agx vm init`"
         )
     return default, None
+
+
+def apply_hermes_config_defaults(cfg: AgentsConfig, name: str, svc: str) -> None:
+    """agx's defaults inside a Hermes agent's config.yaml, per profile:
+    ``web.keyless_fallback: false`` (no anonymous public web search, see
+    ``hermes_config.turn_off_keyless_web``). Waits for the gateway first,
+    so Hermes' init scripts have written config.yaml and are done with it.
+    Best-effort: a failure warns (doctor's ``web_keyless`` check keeps
+    pointing at it) and never fails create or reseat.
+    """
+    from agx_cli import hermes_config, ops
+
+    try:
+        ops.wait_for_hermes_gateway(cfg, svc, name)
+        changed = hermes_config.apply_web_defaults(cfg, name)
+    except (HealthCheckFailure, UserError, RuntimeFailure) as e:
+        ui.warn(
+            f"could not turn off anonymous web search in {name!r}'s config.yaml ({e}); "
+            f"`agx reseat {name}` retries"
+        )
+        return
+    if changed:
+        ui.progress(
+            f"turned off Hermes' anonymous web-search fallback (web.keyless_fallback: false) "
+            f"in {name!r}: {', '.join(changed)}"
+        )
 
 
 def prepare_openclaw_state(cfg: AgentsConfig, name: str, svc: str) -> None:
@@ -1236,6 +1263,7 @@ def reseat(
             fixperms_cmd.chown_data_dir(cfg, svc, huid)
             fixperms_cmd.chmod_data_dir_traversable(cfg, svc)
             fixperms_cmd.chown_hermes_install_paths(cfg, svc, huid)
+            apply_hermes_config_defaults(cfg, name, svc)
 
     payload: dict[str, object] = {
         "name": name,

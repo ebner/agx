@@ -113,10 +113,9 @@ def test_hermes_fragment_has_required_mounts(cfg: AgentsConfig) -> None:
     # container overlay, where everything written under ~ by `agx exec`
     # sessions vanished on each recreate (the old /home/hermes pin).
     assert s["environment"]["HOME"] == "/opt/data"
-    # PATH mirrors the image's Config.Env, incl. the /opt/hermes/bin
-    # wrapper the old pin skipped; the venv stays for pre-env images.
-    path = s["environment"]["PATH"].split(":")
-    assert path[:2] == ["/opt/hermes/bin", "/opt/hermes/.venv/bin"]
+    # PATH is the image's own: pinning it re-added the agent-writable
+    # /opt/data/.local/bin to root's PATH, which Hermes v1.0.2 removed.
+    assert "PATH" not in s["environment"]
 
     # HERMES_UID/GID are non-negotiable — the image entrypoint reads them
     # to remap its internal hermes user (default 10000) to host uid 1000
@@ -789,3 +788,22 @@ def test_agent_fragments_cap_processes(cfg: AgentsConfig) -> None:
     cfg.defaults.agent_pids_limit = 1024
     s = hermes_service_fragment(name="coder", cfg=cfg, port=8642, image_tag="v1.0.0")
     assert s["pids_limit"] == 1024
+
+
+def test_root_path_holds_no_agent_writable_dir() -> None:
+    from agx_cli.compose import HERMES_ROOT_PATH
+    from agx_cli.templates import HERMES_CONT_INIT_FIXPERMS
+
+    dirs = HERMES_ROOT_PATH.split(":")
+    assert not any(d.startswith("/opt/data") for d in dirs)
+    assert dirs[:2] == ["/opt/hermes/bin", "/opt/hermes/.venv/bin"]
+    # The cont-init hook pins the same list (plus s6's /command) before
+    # running anything as root.
+    hook_path = next(
+        line.split("=", 1)[1]
+        for line in HERMES_CONT_INIT_FIXPERMS.splitlines()
+        if line.startswith("PATH=")
+    )
+    assert hook_path == "/command:" + HERMES_ROOT_PATH
+    # ... before the first command the hook runs.
+    assert HERMES_CONT_INIT_FIXPERMS.index("\nPATH=") < HERMES_CONT_INIT_FIXPERMS.index("\nHUID=")

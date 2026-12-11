@@ -57,10 +57,17 @@ from agx_cli.errors import RuntimeFailure, UserError
 HERMES_IMAGE_BASE: Final = "nousresearch/hermes-agent"
 OPENCLAW_IMAGE_BASE: Final = "openclaw/openclaw"
 
-# Hermes runtime env pins (see hermes_service_fragment).
+# Hermes runtime env pin (see hermes_service_fragment).
 HERMES_HOME_DIR: Final = "/opt/data"
-HERMES_PATH: Final = (
-    "/opt/hermes/bin:/opt/hermes/.venv/bin:/opt/data/.local/bin:"
+# PATH for every command agx runs as ROOT in a Hermes container (compose
+# exec --user 0, compose run --user 0, the cont-init hook): root-owned dirs
+# only, the image's own PATH since v1.0.2. Images up to v1.0.0 (and agx's
+# fragment until 2026-12) also listed the agent-writable /opt/data/.local/bin,
+# so a binary the agent planted there (a fake `chown`) ran as root. The
+# venv comes before the system dirs: agx's in-container probes need its
+# python3 (ruamel.yaml).
+HERMES_ROOT_PATH: Final = (
+    "/opt/hermes/bin:/opt/hermes/.venv/bin:"
     "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 )
 
@@ -610,14 +617,16 @@ def hermes_service_fragment(
     a subuid that does NOT match the multipass mount ownership, breaking
     every write into ``/opt/data``.
 
-    HOME and PATH mirror the image instead of fighting it: ``docker
-    exec`` (``agx exec``/``doctor``) bypasses the entrypoint, so both
-    are pinned, but to the image's own values — HOME is the runtime
-    user's passwd home ``/opt/data`` (persisted: anything a shell, the
-    gateway or ``gh``/``git``/``npm`` writes under ``~`` survives every
-    recreate), PATH the image ``Config.Env`` PATH (incl. the
-    ``/opt/hermes/bin`` wrapper). Tool subprocesses get Hermes'
-    per-profile ``$HERMES_HOME/home`` on top of that.
+    HOME mirrors the image instead of fighting it: ``docker exec``
+    (``agx exec``/``doctor``) bypasses the entrypoint, so it is pinned to
+    the runtime user's passwd home ``/opt/data`` (persisted: anything a
+    shell, the gateway or ``gh``/``git``/``npm`` writes under ``~``
+    survives every recreate). Tool subprocesses get Hermes' per-profile
+    ``$HERMES_HOME/home`` on top of that. PATH is NOT pinned (it was until
+    2026-12): the image's own ``Config.Env`` PATH applies, so an image
+    that hardens it (v1.0.2 dropped the agent-writable
+    ``/opt/data/.local/bin`` from root's PATH) isn't undone here. Root
+    commands agx runs get :data:`HERMES_ROOT_PATH` explicitly.
 
     A fixed ``hostname``: Docker's default is the container id, which
     changes on every recreate, and Hermes' Honcho plugin files every
@@ -653,10 +662,6 @@ def hermes_service_fragment(
             # wiped each time. The gateway itself always gets HOME from
             # passwd (s6 resets it).
             "HOME": HERMES_HOME_DIR,
-            # Mirrors the image's Config.Env PATH. Pinned because images
-            # predating that env relied on the entrypoint to add the venv,
-            # which `docker exec` bypasses ("executable file not found").
-            "PATH": HERMES_PATH,
             # The Hermes image entrypoint reads HERMES_UID/GID to remap
             # its internal `hermes` user (default uid 10000) and chown
             # /opt/data before `gosu hermes`. WITHOUT these vars the

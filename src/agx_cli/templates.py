@@ -320,6 +320,13 @@ HERMES_CONT_INIT_FIXPERMS: Final = r"""#!/command/with-contenv sh
 # container init depending on S6_BEHAVIOUR_IF_STAGE2_FAILS, so the hook must
 # never let a best-effort chown/mkdir/npm failure surface.
 
+# Root-owned PATH only: with-contenv hands this root script the container's
+# PATH, which on Hermes images up to v1.0.0 lists the agent-writable
+# /opt/data/.local/bin, so a planted `chown` or `find` would run as root.
+# Same list as compose.HERMES_ROOT_PATH, plus s6's /command.
+PATH=/command:/opt/hermes/bin:/opt/hermes/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
 HUID="$(id -u hermes 2>/dev/null || true)"
 HGID="$(id -g hermes 2>/dev/null || true)"
 if [ -n "$HUID" ] && [ -n "$HGID" ]; then
@@ -363,8 +370,8 @@ if [ -n "$HUID" ] && [ -n "$HGID" ] && bridge_needs_heal; then
     if [ -f "$NPM_LOCK" ] && kill -0 "$(cat "$NPM_LOCK" 2>/dev/null)" 2>/dev/null; then
         npm_ci_log "skip: a previous heal is still running (pid $(cat "$NPM_LOCK" 2>/dev/null))"
     else
-        # The cont-init PATH is minimal and may miss the node install. Try the
-        # ambient PATH first (apt installs land at /usr/bin), then probe the
+        # Look on the root-only PATH set at the top (the image links npm into
+        # /usr/local/bin), then probe the
         # locations node distributions ship to (/usr/local/bin for official
         # tarball/docker-node layouts, plus less common prefixes).
         NPM_BIN="$(command -v npm 2>/dev/null || true)"

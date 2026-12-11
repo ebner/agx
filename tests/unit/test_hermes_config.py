@@ -181,3 +181,227 @@ def test_remove_docker_volume_no_op_when_missing() -> None:
 def test_config_path_layout(cfg: AgentsConfig) -> None:
     p = hermes_config.config_path(cfg, "coder")
     assert p == cfg.paths.host_data_dir / "coder" / ".data" / "config.yaml"
+
+
+# ---------- validation of the staged file (Hermes' validate_config_structure) ----------
+
+
+_FAKE_HERMES_CONFIG = """
+from dataclasses import dataclass
+
+
+@dataclass
+class ConfigIssue:
+    severity: str
+    message: str
+    hint: str
+
+
+def validate_config_structure(config):
+    issues = []
+    if "fallback_model" in (config.get("custom_providers") or {}):
+        issues.append(ConfigIssue("error", "fallback_model inside custom_providers", "move it up"))
+    if config.get("timezone") == "Mars/Olympus":
+        issues.append(ConfigIssue("error", "unknown timezone", ""))
+    if config.get("voice"):
+        issues.append(ConfigIssue("warning", "voice looks odd", ""))
+    return issues
+"""
+
+
+def _run_probe(tmp_path: Path, staged: str, current: str | None) -> dict:
+    """Run the real in-container probe with a stand-in ``hermes_cli``."""
+    import json
+    import subprocess
+    import sys
+
+    pkg = tmp_path / "fake" / "hermes_cli"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "config.py").write_text(_FAKE_HERMES_CONFIG, encoding="utf-8")
+    stage = tmp_path / "config.yaml.123.abc.new"
+    stage.write_text(staged, encoding="utf-8")
+    cur = tmp_path / "config.yaml"
+    if current is not None:
+        cur.write_text(current, encoding="utf-8")
+    out = subprocess.run(
+        [sys.executable, "-c", hermes_config._VALIDATE_PROBE, str(stage), str(cur)],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PYTHONPATH": str(tmp_path / "fake")},
+    ).stdout
+    result: dict = json.loads(out)
+    return result
+
+
+def test_validate_probe_reports_only_new_errors(tmp_path: Path) -> None:
+    current = "timezone: Mars/Olympus\nmodel: x\n"  # an error the user already has
+    staged = (
+        "timezone: Mars/Olympus\nmodel: x\nvoice: odd\ncustom_providers:\n  fallback_model: y\n"
+    )
+    assert _run_probe(tmp_path, staged, current) == {
+        "new_errors": ["fallback_model inside custom_providers (move it up)"]
+    }
+
+
+def test_validate_probe_clean_and_unparseable(tmp_path: Path) -> None:
+    assert _run_probe(tmp_path / "a", "model: x\n", None) == {"new_errors": []}
+    result = _run_probe(tmp_path / "b", "model: [unclosed\n", "model: x\n")
+    assert len(result["new_errors"]) == 1
+    assert result["new_errors"][0].startswith("unparseable YAML")
+
+
+def test_validate_probe_without_the_function_is_skipped(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    import sys
+
+    out = subprocess.run(
+        [sys.executable, "-c", hermes_config._VALIDATE_PROBE, "x", "y"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PYTHONPATH": str(tmp_path)},
+    ).stdout
+    assert json.loads(out) == {"unavailable": "ModuleNotFoundError"}
+
+
+def _ok_mp(stdout: str = "", rc: int = 0, stderr: str = ""):  # type: ignore[no-untyped-def]
+    from agx_cli.mp import MpResult
+
+    return MpResult(stdout=stdout, stderr=stderr, returncode=rc)
+
+
+def test_validate_in_container_refuses_new_errors(cfg: AgentsConfig, mocker) -> None:
+    spy = mocker.patch(
+        "agx_cli.mp.exec_in_vm",
+        return_value=_ok_mp('{"new_errors": ["unknown timezone"]}\n'),
+    )
+    with pytest.raises(UserError, match="Hermes reports unknown timezone"):
+        hermes_config._validate_in_container(cfg, "coder", "/x/config.yaml.1.a.new", "work")
+    argv = spy.call_args.args
+    assert "python3" in argv
+    assert argv[-2:] == (
+        "/opt/data/profiles/work/config.yaml.1.a.new",
+        "/opt/data/profiles/work/config.yaml",
+    )
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        _ok_mp('{"new_errors": []}\n'),
+        _ok_mp('{"unavailable": "ImportError"}\n'),
+        _ok_mp("", rc=1, stderr='service "hermes-coder" is not running'),
+    ],
+)
+def test_validate_in_container_passes(cfg: AgentsConfig, mocker, result) -> None:  # type: ignore[no-untyped-def]
+    mocker.patch("agx_cli.mp.exec_in_vm", return_value=result)
+    hermes_config._validate_in_container(cfg, "coder", "/x/config.yaml.1.a.new")
+
+
+def test_validate_in_container_warns_and_writes_on_a_probe_failure(
+    cfg: AgentsConfig, mocker
+) -> None:
+    mocker.patch(
+        "agx_cli.mp.exec_in_vm",
+        return_value=_ok_mp("", rc=127, stderr="sh: python3: not found"),
+    )
+    warn = mocker.patch("agx_cli.ui.warn")
+    hermes_config._validate_in_container(cfg, "coder", "/x/config.yaml.1.a.new")
+    assert "writing it unvalidated" in warn.call_args.args[0]
+
+
+def test_validate_probe_tolerates_a_changed_validator(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    import sys
+
+    pkg = tmp_path / "hermes_cli"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "config.py").write_text(
+        "def validate_config_structure(config, strict):\n    return []\n", encoding="utf-8"
+    )
+    (tmp_path / "s.yaml").write_text("model: x\n", encoding="utf-8")
+    out = subprocess.run(
+        [sys.executable, "-c", hermes_config._VALIDATE_PROBE, str(tmp_path / "s.yaml"), "nope"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PYTHONPATH": str(tmp_path)},
+    ).stdout
+    assert json.loads(out) == {"unavailable": "TypeError"}
+
+
+# ---------- web.keyless_fallback ----------
+
+
+def test_turn_off_keyless_web_sets_false_only_when_unset() -> None:
+    y = hermes_config._yaml()
+    doc = y.load("model: x\n")
+    assert hermes_config.turn_off_keyless_web(doc) is True
+    assert doc["web"]["keyless_fallback"] is False
+
+    doc = y.load("web:\n  backend: firecrawl  # mine\n")
+    assert hermes_config.turn_off_keyless_web(doc) is True
+    assert doc["web"]["backend"] == "firecrawl"
+    assert "# mine" in hermes_config.dump(doc)
+
+    for chosen in ("true", "false"):
+        doc = y.load(f"web:\n  keyless_fallback: {chosen}\n")
+        assert hermes_config.turn_off_keyless_web(doc) is False
+
+
+def test_apply_web_defaults_covers_every_profile(cfg: AgentsConfig, mocker) -> None:
+    mocker.patch.object(hermes_config, "profile_names", return_value=["work", "kids"])
+    docs = {
+        None: "model: x\n",
+        "work": "web:\n  keyless_fallback: true\n",  # the user's choice
+        "kids": "model: y\n",
+    }
+    mocker.patch.object(
+        hermes_config,
+        "read_doc",
+        side_effect=lambda _c, _a, profile=None: hermes_config._yaml().load(docs[profile]),
+    )
+    written: list[tuple[str | None, bool]] = []
+    mocker.patch.object(
+        hermes_config,
+        "write_atomically",
+        side_effect=lambda _c, _a, doc, profile=None: written.append(
+            (profile, doc["web"]["keyless_fallback"])
+        ),
+    )
+    assert hermes_config.apply_web_defaults(cfg, "coder") == ["default", "kids"]
+    assert written == [(None, False), ("kids", False)]
+
+
+def test_apply_web_defaults_skips_a_home_without_config(cfg: AgentsConfig, mocker) -> None:
+    mocker.patch.object(hermes_config, "profile_names", return_value=[])
+    mocker.patch.object(
+        hermes_config, "read_doc", side_effect=lambda *a, **k: hermes_config._yaml().load("{}\n")
+    )
+    write = mocker.patch.object(hermes_config, "write_atomically")
+    assert hermes_config.apply_web_defaults(cfg, "coder") == []
+    write.assert_not_called()
+
+
+def test_profile_names_lists_valid_names_only(cfg: AgentsConfig, mocker) -> None:
+    mocker.patch("agx_cli.mp.exec_in_vm", return_value=_ok_mp("work\nkids\nBad Name\n"))
+    assert hermes_config.profile_names(cfg, "coder") == ["work", "kids"]
+
+
+def test_agx_defaults_never_fail_create_or_reseat(cfg: AgentsConfig, mocker) -> None:
+    from agx_cli import agents_cmd
+    from agx_cli.errors import HealthCheckFailure
+
+    mocker.patch(
+        "agx_cli.ops.wait_for_hermes_gateway", side_effect=HealthCheckFailure("no gateway")
+    )
+    apply = mocker.patch.object(hermes_config, "apply_web_defaults")
+    warn = mocker.patch("agx_cli.ui.warn")
+    agents_cmd.apply_hermes_config_defaults(cfg, "coder", "hermes-coder")
+    apply.assert_not_called()
+    assert "`agx reseat coder` retries" in warn.call_args.args[0]

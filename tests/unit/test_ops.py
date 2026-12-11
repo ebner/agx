@@ -1859,12 +1859,22 @@ def test_gateway_wait_fails_after_the_timeout(cfg, mocker) -> None:
 # ---------- default_plugins ----------
 
 
-def _run_default_plugins(cfg: AgentsConfig, mocker, result: MpResult) -> Any:
-    from agx_cli.ops import DoctorReport, _check_default_plugins
+def _run_homes(cfg: AgentsConfig, mocker, result: MpResult) -> Any:
+    from agx_cli.ops import DoctorReport, _check_hermes_homes
 
     mocker.patch("agx_cli.mp.exec_in_vm", return_value=result)
     report = DoctorReport()
-    _check_default_plugins(cfg, "hermes-coder", "coder", report)
+    _check_hermes_homes(cfg, "hermes-coder", "coder", report)
+    return report
+
+
+def _run_default_plugins(cfg: AgentsConfig, mocker, result: MpResult) -> Any:
+    """Only the default_plugins rows of the shared probe's report."""
+    from agx_cli.ops import DoctorReport
+
+    full = _run_homes(cfg, mocker, result)
+    report = DoctorReport()
+    report.checks = [c for c in full.checks if c.name == "coder.default_plugins"]
     return report
 
 
@@ -1924,17 +1934,18 @@ def test_default_plugins_probe_reads_config_and_plugin_dirs(tmp_path: Path, monk
     import subprocess
     import sys
 
-    from agx_cli.ops import _DEFAULT_PLUGINS_PROBE
+    from agx_cli.ops import _HERMES_HOMES_PROBE
 
     home = tmp_path / "data"
     (home / "plugins" / "google").mkdir(parents=True)
     (home / "config.yaml").write_text(
-        "_default_plugins_installed:\n  - google\n  - qqbot\n", encoding="utf-8"
+        "_default_plugins_installed:\n  - google\n  - qqbot\nweb:\n  keyless_fallback: false\n",
+        encoding="utf-8",
     )
     work = home / "profiles" / "work"
     work.mkdir(parents=True)
-    (work / "config.yaml").write_text("model: {}\n", encoding="utf-8")
-    script = _DEFAULT_PLUGINS_PROBE.replace("/opt/data", str(home))
+    (work / "config.yaml").write_text("model: {}\nweb: {backend: firecrawl}\n", encoding="utf-8")
+    script = _HERMES_HOMES_PROBE.replace("/opt/data", str(home))
     env = {k: v for k, v in os.environ.items() if k != "HERMES_DISABLE_LAZY_INSTALLS"}
     env["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
     out = subprocess.run(
@@ -1943,8 +1954,8 @@ def test_default_plugins_probe_reads_config_and_plugin_dirs(tmp_path: Path, monk
     assert json.loads(out) == {
         "env": "1",
         "homes": [
-            {"profile": None, "present": ["google"]},
-            {"profile": "work", "present": []},
+            {"profile": None, "present": ["google"], "keyless": False},
+            {"profile": "work", "present": [], "keyless": None},
         ],
     }
 
@@ -1994,3 +2005,72 @@ def test_auth_checks_still_report_a_down_container(cfg: AgentsConfig, mocker, ch
     getattr(ops, f"_check_hermes_{check}")(cfg, "hermes-coder", "coder", report)
     [result] = [c for c in report.checks if c.name == f"coder.{check}"]
     assert (result.status, result.detail) == ("warn", "container not up")
+
+
+def test_web_keyless_warns_per_profile_where_unset(cfg, mocker) -> None:
+    report = _run_homes(
+        cfg,
+        mocker,
+        _probe_out(
+            "1",
+            [
+                {"profile": None, "present": [], "keyless": False},
+                {"profile": "work", "present": [], "keyless": None},
+            ],
+        ),
+    )
+    [check] = [c for c in report.checks if c.name == "coder.web_keyless"]
+    assert check.status == "warn"
+    assert (
+        "`agx exec coder -- hermes -p work config set web.keyless_fallback false`" in check.detail
+    )
+    assert "default profile" not in check.detail
+    assert "`agx reseat coder`" in check.detail
+
+
+def test_web_keyless_ok_when_off_or_chosen(cfg, mocker) -> None:
+    report = _run_homes(
+        cfg, mocker, _probe_out("1", [{"profile": None, "present": [], "keyless": False}])
+    )
+    [check] = [c for c in report.checks if c.name == "coder.web_keyless"]
+    assert (check.status, check.detail) == ("ok", "anonymous public web search off")
+
+    report = _run_homes(
+        cfg, mocker, _probe_out("1", [{"profile": "work", "present": [], "keyless": True}])
+    )
+    [check] = [c for c in report.checks if c.name == "coder.web_keyless"]
+    assert check.status == "ok" and "by your choice in profile 'work'" in check.detail
+
+
+def test_hermes_homes_probe_failure_reported_once_per_check(cfg, mocker) -> None:
+    report = _run_homes(cfg, mocker, _fail("Traceback ... boom"))
+    assert sorted((c.name, c.status) for c in report.checks) == [
+        ("coder.default_plugins", "warn"),
+        ("coder.web_keyless", "warn"),
+    ]
+
+
+def test_root_exec_in_hermes_gets_the_root_only_path(cfg: AgentsConfig) -> None:
+    from agx_cli.compose import HERMES_ROOT_PATH
+
+    argv = ops._compose_exec_in_vm_argv(cfg, "hermes-coder", "chown", "x", as_root=True)
+    assert argv[argv.index("-e") + 1] == f"PATH={HERMES_ROOT_PATH}"
+    # The runtime user keeps the image's PATH; other containers are untouched.
+    assert "-e" not in ops._compose_exec_in_vm_argv(cfg, "hermes-coder", "id")
+    assert "-e" not in ops._compose_exec_in_vm_argv(cfg, "openclaw-coder", "id", as_root=True)
+    # An explicit env still wins.
+    argv = ops._compose_exec_in_vm_argv(
+        cfg, "hermes-coder", "id", as_root=True, env={"PATH": "/custom"}
+    )
+    assert argv[argv.index("-e") + 1] == "PATH=/custom"
+
+
+def test_run_as_root_in_hermes_gets_the_root_only_path(cfg: AgentsConfig, mocker) -> None:
+    from agx_cli import compose_runner
+    from agx_cli.compose import HERMES_ROOT_PATH
+
+    spy = mocker.patch("agx_cli.mp.exec_in_vm", return_value=_ok())
+    compose_runner.run_as_root(cfg, "hermes-coder", "/usr/bin/id")
+    assert f"PATH={HERMES_ROOT_PATH}" in spy.call_args.args
+    compose_runner.run_as_root(cfg, "openclaw-coder", "chown", "-R", "1000:1000", "x")
+    assert not any(str(a).startswith("PATH=") for a in spy.call_args.args)

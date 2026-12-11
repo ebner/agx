@@ -15,8 +15,8 @@ this one goes THROUGH the container):
    way to write here in ``--data-dir-in-vm`` mode, where the dir is
    subuid-owned and multipass-SFTP runs as ``ubuntu`` (which isn't
    the owner).
-3. Validate via ``hermes config validate`` exec'd in the same
-   container.
+3. Validate with Hermes' own ``validate_config_structure`` exec'd in
+   the same container (only errors the change introduces refuse it).
 4. Atomic same-fs rename inside the container: ``mv <staged> config.yaml``.
 5. RM the staged file on any error path.
 
@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import re
 import uuid
@@ -38,7 +39,7 @@ from typing import Any
 
 from ruamel.yaml import YAML
 
-from agx_cli import mp
+from agx_cli import mp, ui
 from agx_cli.config import AgentsConfig
 from agx_cli.errors import UserError
 
@@ -208,7 +209,7 @@ def write_atomically(
 
     Writes the new content to a staged path inside ``/opt/data`` via
     ``cat > <staged>`` exec'd as the container's runtime user, validates
-    via ``hermes config validate`` (also exec'd), then ``mv`` to
+    it with Hermes' own structure check (also exec'd), then ``mv`` to
     ``config.yaml`` — all within the same filesystem, so the rename is
     atomic.
 
@@ -289,64 +290,109 @@ def write_atomically(
         )
 
 
+# Runs inside the agent container with the image's Python (PATH puts
+# Hermes' venv first). argv: <staged file> <current config.yaml>. Loads
+# both as plain YAML and runs Hermes' own structure check,
+# ``hermes_cli.config.validate_config_structure`` (accepts a loaded dict;
+# present since well before v0.23.4; what doctor and the startup warnings
+# use). Prints one JSON object: the staged file's error-severity issues
+# that the current file doesn't already have, or why it couldn't check.
+_VALIDATE_PROBE = """\
+import json, sys
+try:
+    from hermes_cli.config import validate_config_structure
+except Exception as e:
+    print(json.dumps({"unavailable": type(e).__name__}))
+    raise SystemExit(0)
+try:
+    from yaml import safe_load
+except ImportError:  # Hermes >= v0.23.4 images ship ruamel.yaml only
+    from ruamel.yaml import YAML
+    safe_load = YAML(typ="safe").load
+
+def errors(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = safe_load(f) or {}
+    except FileNotFoundError:
+        return set()
+    except Exception as e:
+        return {"unparseable YAML: " + type(e).__name__ + ": " + str(e)[:200]}
+    if not isinstance(doc, dict):
+        return {"top level is not a mapping"}
+    return {
+        f"{i.message} ({i.hint})" if getattr(i, "hint", "") else str(i.message)
+        for i in validate_config_structure(doc)
+        if getattr(i, "severity", "") == "error"
+    }
+
+try:
+    new_errors = sorted(errors(sys.argv[1]) - errors(sys.argv[2]))
+except Exception as e:  # a changed validator API must not block writes
+    print(json.dumps({"unavailable": type(e).__name__}))
+    raise SystemExit(0)
+print(json.dumps({"new_errors": new_errors}))
+"""
+
+
 def _validate_in_container(
     cfg: AgentsConfig, agent_name: str, vm_path: str, profile: str | None = None
 ) -> None:
-    """Best-effort validation of the staged config file inside the container.
+    """Check the staged config file with Hermes' own validator before
+    it replaces config.yaml.
 
-    Hermes' CLI evolved here — older versions had ``hermes config
-    validate``, newer ones use ``hermes config check``. We try each;
-    if NEITHER is available the write goes ahead unvalidated, which is
-    acceptable: every writer goes through this module's helpers that
-    produce well-formed YAML.
-
-    Skipped silently when the container isn't running.
+    Runs ``validate_config_structure`` (see :data:`_VALIDATE_PROBE`) on
+    the staged file and on the current one, and refuses the write only
+    for errors the change introduces: a problem already in the user's
+    file must not block every toolkit write. Skipped when the container
+    isn't running or the image's validator is missing or raises; any
+    other probe failure warns and writes. Until 2026-12 this
+    ran ``hermes config check``/``validate`` with ``HERMES_CONFIG``
+    pointing at the staged file — Hermes reads no such variable and has
+    no ``validate`` subcommand, so nothing was ever validated.
     """
+    from agx_cli import compose_runner
     from agx_cli.ops import _compose_exec_in_vm_argv
 
     svc = f"hermes-{agent_name}"
     home = profile_home(profile)
     container_stage = f"{home}/{Path(vm_path).name}"
-    # For a named profile, point HERMES_HOME at the profile's own home so
-    # validation resolves .env / includes against the profile being
-    # edited — the same mechanism Hermes' generated profile aliases use.
-    env = {"HERMES_CONFIG": container_stage}
-    if normalize_profile(profile) is not None:
-        env["HERMES_HOME"] = home
-
-    for sub in ("check", "validate"):
-        result = mp.exec_in_vm(
-            cfg.vm.name,
-            *_compose_exec_in_vm_argv(
-                cfg,
-                svc,
-                "hermes",
-                "config",
-                sub,
-                no_tty=True,
-                env=env,
-            ),
-            check=False,
-        )
-        if result.returncode in (0, None):
-            return
-        err = (result.stderr or "").lower()
-        if any(
-            marker in err
-            for marker in (
-                "not running",
-                "no such service",
-                "no such container",
-                "is not running",
+    result = mp.exec_in_vm(
+        cfg.vm.name,
+        *_compose_exec_in_vm_argv(
+            cfg,
+            svc,
+            "python3",
+            "-c",
+            _VALIDATE_PROBE,
+            container_stage,
+            container_config_path(profile),
+            no_tty=True,
+        ),
+        check=False,
+    )
+    if result.returncode != 0:
+        if not compose_runner.container_down(result.stderr):
+            # Validation is a safety net, not a gate: the toolkit's own
+            # writes are ruamel round-trips. Say so and write.
+            err_lines = (result.stderr or "").strip().splitlines()
+            ui.warn(
+                f"could not validate {agent_name}'s new config.yaml "
+                f"({err_lines[-1] if err_lines else 'rc=' + str(result.returncode)}); "
+                "writing it unvalidated"
             )
-        ):
-            return
-        # Subcommand not recognised → try the next one.
-        if "invalid choice" in err or "usage: hermes config" in err:
-            continue
+        return
+    lines = (result.stdout or "").strip().splitlines()
+    try:
+        verdict = json.loads(lines[-1]) if lines else {}
+    except ValueError:
+        verdict = {}
+    if not isinstance(verdict, dict):
+        verdict = {}
+    new_errors = [e for e in verdict.get("new_errors") or [] if isinstance(e, str)]
+    if new_errors:
         raise UserError(
-            f"hermes config {sub} failed for {agent_name!r}: "
-            f"{result.stderr.strip() or result.stdout.strip()}"
+            f"refusing to write {agent_name}'s config.yaml: Hermes reports " + "; ".join(new_errors)
         )
 
 
@@ -417,3 +463,71 @@ def remove_env_passthrough(doc: Any, key: str) -> None:
     passthrough = terminal.get("env_passthrough") or []
     if key in passthrough:
         passthrough.remove(key)
+
+
+# ---------- web.keyless_fallback (anonymous public web search) ----------
+
+
+def turn_off_keyless_web(doc: Any) -> bool:
+    """Set ``web.keyless_fallback: false`` unless the key is already set.
+
+    With it on (Hermes' default since v0.23.x), an agent with no web
+    backend of its own sends searches and page fetches to anonymous public
+    free tiers (exa, parallel, Firecrawl's cloud, keenable), and
+    ``web.keyless_rescue`` retries a FAILED call of a configured backend
+    (agx's self-hosted Firecrawl too) on that ring. ``false`` turns both
+    off. A value the user set, either way, is left alone. Returns whether
+    ``doc`` changed.
+    """
+    web = doc.get("web")
+    if web is None:
+        doc["web"] = {"keyless_fallback": False}
+        return True
+    if not isinstance(web, dict) or "keyless_fallback" in web:
+        return False
+    web["keyless_fallback"] = False
+    return True
+
+
+def profile_names(cfg: AgentsConfig, agent_name: str) -> list[str]:
+    """Named profiles with a config.yaml, listed through the container."""
+    from agx_cli.ops import _compose_exec_in_vm_argv
+
+    result = mp.exec_in_vm(
+        cfg.vm.name,
+        *_compose_exec_in_vm_argv(
+            cfg,
+            f"hermes-{agent_name}",
+            "sh",
+            "-c",
+            'for d in /opt/data/profiles/*/; do [ -f "$d/config.yaml" ] && basename "$d"; done; true',
+            no_tty=True,
+        ),
+        check=False,
+    )
+    names: list[str] = []
+    for line in (result.stdout or "").splitlines() if result.returncode == 0 else []:
+        try:
+            name = normalize_profile(line.strip())
+        except UserError:
+            continue  # not a name agx can address; Hermes wouldn't make one
+        if name is not None:
+            names.append(name)
+    return names
+
+
+def apply_web_defaults(cfg: AgentsConfig, agent_name: str) -> list[str]:
+    """Turn the anonymous web-search fallback off in the default profile
+    and every named profile that doesn't set it. Returns the profiles
+    changed (``"default"`` for the primary home). The container must be
+    running and past its init scripts (callers wait for the gateway).
+    """
+    changed: list[str] = []
+    for profile in [None, *profile_names(cfg, agent_name)]:
+        doc = read_doc(cfg, agent_name, profile)
+        if not doc:
+            continue  # no config.yaml yet: Hermes writes it at first start
+        if turn_off_keyless_web(doc):
+            write_atomically(cfg, agent_name, doc, profile)
+            changed.append(profile or "default")
+    return changed

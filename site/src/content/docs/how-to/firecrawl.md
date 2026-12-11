@@ -86,6 +86,24 @@ Networking: only `firecrawl-api` is reachable, and only over the
 docker network as `http://firecrawl-api:3002`. No host port is
 published; debug via `agx firecrawl logs` or `agx vm shell`.
 
+## No anonymous web search
+
+Without a web backend of its own, Hermes sends an agent's searches and page fetches to anonymous public
+services (exa, parallel, Firecrawl's cloud, keenable), and with a backend it retries a failed call there
+once, so a Firecrawl hiccup would hand that query to a third party. agx turns both off: `agx create` and
+`agx reseat` set `web.keyless_fallback: false` in the agent's default profile and every named profile
+that doesn't set it. An agent without Firecrawl then has no web search instead of sending queries
+elsewhere.
+
+A profile created later starts with Hermes' default. `agx doctor` names it (`<name>.web_keyless`) with
+the command to turn it off:
+
+```bash
+agx exec coder -- hermes -p work config set web.keyless_fallback false
+```
+
+A value you set yourself, `true` included, is left alone.
+
 ## Firecrawl observability — `agx firecrawl status`
 
 Snapshot of the running stack: per-container state + cpu% + memory

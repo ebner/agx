@@ -92,6 +92,8 @@ def run_as_root(cfg: AgentsConfig, service: str, *cmd: str) -> MpResult:
         "--no-deps",
         "--user",
         "0",
+        # Root-owned PATH in Hermes containers (see compose.HERMES_ROOT_PATH).
+        *(["-e", f"PATH={compose.HERMES_ROOT_PATH}"] if service.startswith("hermes-") else []),
         "--entrypoint",
         cmd[0],
         service,
