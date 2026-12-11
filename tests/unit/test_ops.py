@@ -1947,3 +1947,50 @@ def test_default_plugins_probe_reads_config_and_plugin_dirs(tmp_path: Path, monk
             {"profile": "work", "present": []},
         ],
     }
+
+
+# ---------- container down vs. a missing file inside a running container ----------
+
+
+def test_container_down_matches_only_dockers_own_messages() -> None:
+    from agx_cli.compose_runner import container_down
+
+    assert container_down('service "hermes-coder" is not running')
+    assert container_down("Error response from daemon: No such container: hermes-coder")
+    assert container_down("no such service: hermes-coder")
+    assert not container_down("cat: /opt/data/auth.json: No such file or directory")
+    assert not container_down("FileNotFoundError: [Errno 2] No such file or directory: 'state.db'")
+    assert not container_down(None)
+
+
+@pytest.mark.parametrize("check", ["model_set", "credential_pool"])
+def test_auth_checks_skip_quietly_without_auth_json(cfg: AgentsConfig, mocker, check: str) -> None:
+    """A running agent that has no auth.json yet (fresh, no provider set
+    up) used to read "container not up": cat's "No such file or
+    directory" matched the loose "no such" test."""
+    from agx_cli.ops import DoctorReport
+
+    _seed_agent_config(cfg, "coder", "")
+    mocker.patch(
+        "agx_cli.mp.exec_in_vm",
+        return_value=_fail("cat: /opt/data/auth.json: No such file or directory"),
+    )
+    report = DoctorReport()
+    getattr(ops, f"_check_hermes_{check}")(cfg, "hermes-coder", "coder", report)
+    [result] = [c for c in report.checks if c.name == f"coder.{check}"]
+    assert result.status == "ok"
+    assert "no auth.json yet" in result.detail
+
+
+@pytest.mark.parametrize("check", ["model_set", "credential_pool"])
+def test_auth_checks_still_report_a_down_container(cfg: AgentsConfig, mocker, check: str) -> None:
+    from agx_cli.ops import DoctorReport
+
+    _seed_agent_config(cfg, "coder", "")
+    mocker.patch(
+        "agx_cli.mp.exec_in_vm", return_value=_fail('service "hermes-coder" is not running')
+    )
+    report = DoctorReport()
+    getattr(ops, f"_check_hermes_{check}")(cfg, "hermes-coder", "coder", report)
+    [result] = [c for c in report.checks if c.name == f"coder.{check}"]
+    assert (result.status, result.detail) == ("warn", "container not up")

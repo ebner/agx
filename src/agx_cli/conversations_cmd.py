@@ -29,8 +29,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from agx_cli import compose_runner, hermes_config, mp, ui
 from agx_cli import config as cfg_mod
-from agx_cli import hermes_config, mp, ui
 from agx_cli.agents_cmd import _detect_type_from_compose
 from agx_cli.agents_cmd import service_name as _service_name_for
 from agx_cli.config import AgentsConfig
@@ -186,7 +186,7 @@ def _query_with_script(
     )
     if result.returncode != 0:
         err = (result.stderr or "").lower()
-        if "is not running" in err or "no such" in err:
+        if compose_runner.container_down(err):
             raise UserError(f"container for {svc!r} is not running")
         if profile is not None and ("unable to open database" in err or "no such file" in err):
             raise UserError(

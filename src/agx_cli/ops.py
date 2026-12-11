@@ -954,7 +954,7 @@ def _check_hermes_data_dir_accessible(
                 )
             return
     err = (result.stderr or "").lower()
-    if "is not running" in err or "no such" in err:
+    if compose_runner.container_down(err):
         report.add(f"{agent_name}.data_dir_access", "warn", "container not up")
         return
     report.add(
@@ -1306,7 +1306,7 @@ def _check_profile_gateways(
     )
     if result.returncode != 0:
         err = (result.stderr or "").lower()
-        if "is not running" in err or "no such" in err:
+        if compose_runner.container_down(err):
             return  # container not up — container_running already reports it
         report.add(
             f"{agent_name}.profile_gateways",
@@ -1457,7 +1457,7 @@ def _check_default_plugins(
     check = f"{agent_name}.default_plugins"
     if result.returncode != 0:
         err = (result.stderr or "").lower()
-        if "is not running" in err or "no such container" in err or "no such service" in err:
+        if compose_runner.container_down(err):
             return
         report.add(
             check,
@@ -1554,7 +1554,7 @@ def _check_hermes_credential_pool(
     )
     if cat.returncode != 0:
         err = (cat.stderr or "").lower()
-        if "is not running" in err or "no such" in err:
+        if compose_runner.container_down(err):
             report.add(f"{agent_name}.credential_pool", "warn", "container not up")
         else:
             report.add(f"{agent_name}.credential_pool", "ok", "skipped (no auth.json yet)")
@@ -1910,7 +1910,7 @@ def _check_hermes_model_set(
     if cat.returncode != 0:
         # Container down or no auth.json yet — nothing to compare against.
         err = (cat.stderr or "").lower()
-        if "is not running" in err or "no such" in err:
+        if compose_runner.container_down(err):
             report.add(f"{agent_name}.model_set", "warn", "container not up")
         else:
             report.add(f"{agent_name}.model_set", "ok", "skipped (no auth.json yet)")

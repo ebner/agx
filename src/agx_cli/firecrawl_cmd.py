@@ -966,7 +966,7 @@ def _api_health(cfg: AgentsConfig) -> str:
     if result.returncode == 0:
         return "healthy"
     err = (result.stderr or "").lower()
-    if "is not running" in err or "no such" in err:
+    if compose_runner.container_down(err):
         return "unknown"
     return "unhealthy"
 

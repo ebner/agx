@@ -20,8 +20,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from agx_cli import compose_runner, mp, ui
 from agx_cli import config as cfg_mod
-from agx_cli import mp, ui
 from agx_cli.agents_cmd import _detect_type_from_compose
 from agx_cli.agents_cmd import service_name as _service_name_for
 from agx_cli.errors import RuntimeFailure, UserError
@@ -91,7 +91,7 @@ def list_profiles(
     )
     if result.returncode != 0:
         err = (result.stderr or "").lower()
-        if "is not running" in err or "no such" in err:
+        if compose_runner.container_down(err):
             raise UserError(f"container for {svc!r} is not running")
         raise RuntimeFailure(
             f"profile probe failed (rc={result.returncode}): "

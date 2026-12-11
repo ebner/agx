@@ -12,6 +12,19 @@ from agx_cli import compose, mp
 from agx_cli.config import AgentsConfig
 from agx_cli.mp import MpResult
 
+# What `docker compose exec` / `docker exec` print when the target
+# container isn't there. Deliberately NOT a bare "no such": the command
+# run INSIDE a running container can fail with "No such file or
+# directory" (a missing auth.json, a Python traceback), which is not a
+# down container.
+_CONTAINER_DOWN_MARKERS = ("is not running", "no such container", "no such service")
+
+
+def container_down(stderr: str | None) -> bool:
+    """True when an exec failed because the container isn't running."""
+    err = (stderr or "").lower()
+    return any(marker in err for marker in _CONTAINER_DOWN_MARKERS)
+
 
 def _base_argv(cfg: AgentsConfig) -> list[str]:
     # docker compose only auto-merges docker-compose.override.yml when no
