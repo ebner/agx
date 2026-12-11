@@ -227,6 +227,7 @@ def doctor(
             _check_hermes_credential_pool(cfg, svc, agent_name, report)
             _check_profile_gateways(cfg, svc, agent_name, report)
             _check_web_access(cfg, svc, agent_name, report)
+            _check_default_plugins(cfg, svc, agent_name, report)
 
     if emit:
         _emit_doctor_table(report)
@@ -965,6 +966,90 @@ def _check_hermes_data_dir_accessible(
     )
 
 
+# How long `agx upgrade` waits for a recreated Hermes container's gateway
+# to answer. The first boot of an image can run Hermes' default-plugins
+# preflight (bounded at 300 s upstream) before any service starts.
+GATEWAY_READY_TIMEOUT_S: Final = 360
+GATEWAY_READY_INTERVAL_S: Final = 3
+
+# One poll, as the runtime user: the gateway api_server's /health on the
+# container's loopback (the image always runs it; agx publishes the same
+# port) and the default profile's desired gateway state. Prints one JSON
+# object; never raises.
+_GATEWAY_READY_PROBE = """\
+import json, urllib.request
+out = {}
+try:
+    with open("/opt/data/gateway_state.json", encoding="utf-8") as f:
+        state = json.load(f)
+    if isinstance(state, dict):
+        out["desired"] = state.get("desired_state") or state.get("gateway_state")
+except Exception:
+    pass
+try:
+    with urllib.request.urlopen("http://127.0.0.1:8642/health", timeout=5) as r:
+        body = json.loads(r.read(4096).decode("utf-8", "replace"))
+    out["status"] = body.get("status")
+    out["version"] = body.get("version")
+except Exception as e:
+    out["error"] = type(e).__name__ + ": " + str(e)[:200]
+print(json.dumps(out))
+"""
+
+
+def wait_for_hermes_gateway(
+    cfg: AgentsConfig,
+    svc: str,
+    agent_name: str,
+    *,
+    timeout: float = GATEWAY_READY_TIMEOUT_S,
+    interval: float = GATEWAY_READY_INTERVAL_S,
+) -> str:
+    """Block until a Hermes agent's gateway answers ``/health``.
+
+    ``docker compose up`` returns as soon as the container exists, and
+    doctor's checks only need the container, so an upgrade used to pass
+    while the container was still in its init scripts (on a first v1.0.0
+    boot: ~40 s before the gateway started). Returns a one-line status.
+    A gateway the user stopped on purpose (``desired_state: stopped``)
+    is not waited for. Raises :class:`HealthCheckFailure` when the
+    gateway doesn't answer within ``timeout`` seconds.
+    """
+    import time
+
+    deadline = time.monotonic() + timeout
+    last = "no answer yet"
+    while True:
+        result = mp.exec_in_vm(
+            cfg.vm.name,
+            *_compose_exec_in_vm_argv(cfg, svc, "python3", "-c", _GATEWAY_READY_PROBE, no_tty=True),
+            check=False,
+        )
+        if result.returncode == 0:
+            try:
+                probe = json.loads((result.stdout or "").strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                probe = {}
+            if not isinstance(probe, dict):
+                probe = {}
+            if probe.get("desired") == "stopped":
+                return "gateway stopped on purpose (gateway_state.json); not waited for"
+            if probe.get("status") == "ok":
+                version = probe.get("version")
+                return f"gateway answering{f' (Hermes {version})' if version else ''}"
+            last = str(probe.get("error") or "unexpected /health answer")
+        else:
+            err_lines = (result.stderr or "").strip().splitlines()
+            last = err_lines[-1] if err_lines else f"rc={result.returncode}"
+        if time.monotonic() >= deadline:
+            raise HealthCheckFailure(
+                f"{agent_name}: the gateway did not answer on /health within "
+                f"{int(timeout)} s (last: {ui.sanitize_terminal(last)}); "
+                f"see `agx logs {agent_name}`"
+            )
+        time.sleep(interval)
+
+
 _HERMES_DOCTOR_ISSUES_RE = re.compile(r"Found (\d+) issue\(s\)")
 _HERMES_DOCTOR_ITEM_RE = re.compile(r"^\s*\d+\.\s+(\S.*)$", re.MULTILINE)
 _HERMES_DOCTOR_MAX_DETAIL_LINES: Final = 8
@@ -1307,6 +1392,131 @@ def _check_codex_auth(cfg: AgentsConfig, report: DoctorReport) -> None:
         report.add("codex_auth", "warn", f"expires in {delta.days} day(s)")
     else:
         report.add("codex_auth", "ok", f"expires in {delta.days} day(s)")
+
+
+# Hermes >= v0.23.5 records the catalog "default" plugins it installed on
+# its own under `_default_plugins_installed` in each profile's config.yaml.
+# One pass as the runtime user over the default home and every profile:
+# which recorded defaults still have a plugin directory, plus the
+# container's HERMES_DISABLE_LAZY_INSTALLS (agx's fragment sets it).
+_DEFAULT_PLUGINS_PROBE = """\
+import glob, json, os
+try:
+    from yaml import safe_load
+except ImportError:  # Hermes >= v0.23.4 images ship ruamel.yaml only
+    try:
+        from ruamel.yaml import YAML
+        safe_load = YAML(typ="safe").load
+    except ImportError:
+        print(json.dumps({"error": "no yaml module in the image"}))
+        raise SystemExit(0)
+homes = [(None, "/opt/data")] + [
+    (os.path.basename(p.rstrip("/")), p.rstrip("/"))
+    for p in sorted(glob.glob("/opt/data/profiles/*/"))
+]
+out = {"env": os.environ.get("HERMES_DISABLE_LAZY_INSTALLS"), "homes": []}
+for profile, home in homes:
+    try:
+        with open(os.path.join(home, "config.yaml"), encoding="utf-8") as f:
+            doc = safe_load(f) or {}
+    except FileNotFoundError:
+        continue
+    except Exception as e:
+        out["homes"].append({"profile": profile, "error": type(e).__name__})
+        continue
+    recorded = doc.get("_default_plugins_installed") if isinstance(doc, dict) else None
+    names = [n for n in recorded or [] if isinstance(n, str) and "/" not in n and n not in (".", "..")]
+    present = [n for n in names if os.path.isdir(os.path.join(home, "plugins", n))]
+    out["homes"].append({"profile": profile, "present": present})
+print(json.dumps(out))
+"""
+
+_TRUTHY_ENV: Final = frozenset({"1", "true", "yes"})
+
+
+def _check_default_plugins(
+    cfg: AgentsConfig, svc: str, agent_name: str, report: DoctorReport
+) -> None:
+    """Warn about catalog plugins Hermes installed without being asked.
+
+    Hermes >= v0.23.5 installs the plugin catalog's "default" plugins into
+    every profile on every boot, profile create and CLI start (v1.0.0:
+    google, hermes-mobile-app-connector, qqbot, weixin). agx's fragment
+    turns that off with ``HERMES_DISABLE_LAZY_INSTALLS=1``; this check
+    names agents still without it (``agx reseat``) and the defaults
+    already installed, with the commands to remove them. agx never
+    removes them itself: a user may have started using one. Silent when
+    the container isn't running (``container`` reports that), and ``ok``
+    when the user deliberately turned unattended installs back on.
+    """
+    result = mp.exec_in_vm(
+        cfg.vm.name,
+        *_compose_exec_in_vm_argv(cfg, svc, "python3", "-c", _DEFAULT_PLUGINS_PROBE, no_tty=True),
+        check=False,
+    )
+    check = f"{agent_name}.default_plugins"
+    if result.returncode != 0:
+        err = (result.stderr or "").lower()
+        if "is not running" in err or "no such container" in err or "no such service" in err:
+            return
+        report.add(
+            check,
+            "warn",
+            f"probe failed: {(result.stderr or '').strip() or 'rc=' + str(result.returncode)}",
+        )
+        return
+    try:
+        probe = json.loads((result.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        report.add(check, "warn", "probe printed no result")
+        return
+    if not isinstance(probe, dict) or probe.get("error"):
+        report.add(
+            check,
+            "warn",
+            f"probe failed: {probe.get('error') if isinstance(probe, dict) else probe}",
+        )
+        return
+
+    env = probe.get("env")
+    if env is not None and env.strip().lower() not in _TRUTHY_ENV:
+        report.add(
+            check,
+            "ok",
+            f"Hermes' unattended installs are on (HERMES_DISABLE_LAZY_INSTALLS={env!r}, "
+            "set outside agx's defaults)",
+        )
+        return
+
+    problems: list[str] = []
+    if env is None:
+        problems.append(
+            "Hermes may install catalog plugins on its own in this container; "
+            f"`agx reseat {agent_name}` turns that off"
+        )
+    for home in probe.get("homes") or []:
+        if not isinstance(home, dict):
+            continue
+        profile = home.get("profile")
+        where = f"profile {profile!r}" if profile else "default profile"
+        if home.get("error"):
+            problems.append(f"{where}: config.yaml unreadable ({home['error']})")
+            continue
+        present = [n for n in home.get("present") or [] if isinstance(n, str)]
+        if not present:
+            continue
+        flag = f" -p {profile}" if profile else ""
+        cmds = "; ".join(
+            f"`agx exec {agent_name} -- hermes{flag} plugins remove {n}`" for n in present
+        )
+        problems.append(
+            f"{where}: Hermes installed {', '.join(present)} without being asked "
+            f"(remove unless you use them: {cmds})"
+        )
+    if problems:
+        report.add(check, "warn", ui.sanitize_terminal("\n".join(problems)))
+    else:
+        report.add(check, "ok", "no plugins installed without being asked")
 
 
 _CREDENTIAL_BAD_STATUSES: Final = frozenset({"exhausted", "dead"})

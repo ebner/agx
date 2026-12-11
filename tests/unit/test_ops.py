@@ -1809,3 +1809,141 @@ def test_start_refuses_when_the_key_check_fails(with_coder: Path, mocker, tmp_pa
     with pytest.raises(RuntimeFailure):
         ops.start("coder", config_path=with_coder)
     start.assert_not_called()
+
+
+# ---------- wait_for_hermes_gateway (agx upgrade) ----------
+
+
+def _wait(cfg: AgentsConfig, **kw: Any) -> str:
+    impl = ops._wait_for_hermes_gateway_impl  # type: ignore[attr-defined]
+    result: str = impl(cfg, "hermes-coder", "coder", **kw)
+    return result
+
+
+def test_gateway_wait_returns_once_health_answers(cfg, mocker) -> None:
+    answers = iter(
+        [
+            _fail('service "hermes-coder" is not running'),
+            _ok(json.dumps({"error": "URLError: Connection refused", "desired": "running"})),
+            _ok(json.dumps({"status": "ok", "version": "1.0.0", "desired": "running"})),
+        ]
+    )
+    spy = mocker.patch("agx_cli.mp.exec_in_vm", side_effect=lambda *a, **k: next(answers))
+    mocker.patch("time.sleep")
+    assert _wait(cfg, timeout=60) == "gateway answering (Hermes 1.0.0)"
+    assert spy.call_count == 3
+    argv = spy.call_args.args
+    assert "--user" in argv and "python3" in argv
+
+
+def test_gateway_wait_skips_a_deliberately_stopped_gateway(cfg, mocker) -> None:
+    mocker.patch(
+        "agx_cli.mp.exec_in_vm",
+        return_value=_ok(json.dumps({"error": "URLError: refused", "desired": "stopped"})),
+    )
+    assert "stopped on purpose" in _wait(cfg, timeout=60)
+
+
+def test_gateway_wait_fails_after_the_timeout(cfg, mocker) -> None:
+    mocker.patch(
+        "agx_cli.mp.exec_in_vm",
+        return_value=_ok(json.dumps({"error": "URLError: Connection refused"})),
+    )
+    mocker.patch("time.sleep")
+    with pytest.raises(
+        HealthCheckFailure, match=r"within 0 s \(last: URLError: Connection refused\)"
+    ):
+        _wait(cfg, timeout=0)
+
+
+# ---------- default_plugins ----------
+
+
+def _run_default_plugins(cfg: AgentsConfig, mocker, result: MpResult) -> Any:
+    from agx_cli.ops import DoctorReport, _check_default_plugins
+
+    mocker.patch("agx_cli.mp.exec_in_vm", return_value=result)
+    report = DoctorReport()
+    _check_default_plugins(cfg, "hermes-coder", "coder", report)
+    return report
+
+
+def _probe_out(env: str | None, homes: list[dict[str, Any]]) -> MpResult:
+    return _ok(json.dumps({"env": env, "homes": homes}) + "\n")
+
+
+def test_default_plugins_ok_when_opted_out_and_none_present(cfg, mocker) -> None:
+    report = _run_default_plugins(cfg, mocker, _probe_out("1", [{"profile": None, "present": []}]))
+    assert [(c.name, c.status) for c in report.checks] == [("coder.default_plugins", "ok")]
+
+
+def test_default_plugins_names_installed_defaults_per_profile(cfg, mocker) -> None:
+    report = _run_default_plugins(
+        cfg,
+        mocker,
+        _probe_out(
+            "1",
+            [
+                {"profile": None, "present": ["google", "qqbot"]},
+                {"profile": "work", "present": ["weixin"]},
+            ],
+        ),
+    )
+    (check,) = report.checks
+    assert check.status == "warn"
+    assert "default profile: Hermes installed google, qqbot" in check.detail
+    assert "`agx exec coder -- hermes plugins remove qqbot`" in check.detail
+    assert "`agx exec coder -- hermes -p work plugins remove weixin`" in check.detail
+    assert "reseat" not in check.detail
+
+
+def test_default_plugins_asks_for_a_reseat_without_the_env(cfg, mocker) -> None:
+    report = _run_default_plugins(cfg, mocker, _probe_out(None, [{"profile": None, "present": []}]))
+    (check,) = report.checks
+    assert check.status == "warn"
+    assert "`agx reseat coder`" in check.detail
+
+
+def test_default_plugins_respects_unattended_installs_turned_back_on(cfg, mocker) -> None:
+    report = _run_default_plugins(
+        cfg, mocker, _probe_out("0", [{"profile": None, "present": ["google"]}])
+    )
+    (check,) = report.checks
+    assert check.status == "ok"
+    assert "unattended installs are on" in check.detail
+
+
+def test_default_plugins_quiet_when_container_down(cfg, mocker) -> None:
+    report = _run_default_plugins(cfg, mocker, _fail('service "hermes-coder" is not running'))
+    assert report.checks == []
+
+
+def test_default_plugins_probe_reads_config_and_plugin_dirs(tmp_path: Path, monkeypatch) -> None:
+    """Run the real in-container probe against a fake HERMES_HOME (ruamel
+    only, like Hermes >= v0.23.4 images)."""
+    import subprocess
+    import sys
+
+    from agx_cli.ops import _DEFAULT_PLUGINS_PROBE
+
+    home = tmp_path / "data"
+    (home / "plugins" / "google").mkdir(parents=True)
+    (home / "config.yaml").write_text(
+        "_default_plugins_installed:\n  - google\n  - qqbot\n", encoding="utf-8"
+    )
+    work = home / "profiles" / "work"
+    work.mkdir(parents=True)
+    (work / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+    script = _DEFAULT_PLUGINS_PROBE.replace("/opt/data", str(home))
+    env = {k: v for k, v in os.environ.items() if k != "HERMES_DISABLE_LAZY_INSTALLS"}
+    env["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
+    out = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, env=env, check=True
+    ).stdout
+    assert json.loads(out) == {
+        "env": "1",
+        "homes": [
+            {"profile": None, "present": ["google"]},
+            {"profile": "work", "present": []},
+        ],
+    }

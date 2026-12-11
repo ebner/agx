@@ -65,9 +65,42 @@ Semantics worth knowing:
   VM no longer has it. (With `--data-dir-in-vm` the state lives in the VM snapshot, so the flag is
   refused there.)
 - **Rollback never silently discards the present.** It overwrites the agent's data dir with the pre-upgrade snapshot, so everything the agent learned or changed since (skills, memories, sessions, config) would be lost. Before overwriting, the current state is exported to `<data-dir>/backups/pre-rollback/` (never auto-pruned; restore with `agx import`); the rollback aborts if that export fails. Under `--data-dir-in-vm` a VM-snapshot restore rewinds *every* agent's data, so every agent is exported first. The prompt shows the snapshot's age. Restored credentials may be stale — OAuth refresh tokens are single-use, so expect to re-authenticate providers that rotated since the snapshot.
+- **A Hermes upgrade waits for the agent to answer.** Before the health checks, `agx upgrade` waits up to 6 minutes for the gateway to answer on its `/health` endpoint inside the container; if it doesn't, the upgrade rolls back like any failed check. Without the wait, the checks passed as soon as the container existed, even while it was still booting (the first boot of a Hermes v1.0 image spends about 40 s in its startup scripts). A gateway you stopped on purpose (`hermes gateway stop`) isn't waited for.
 - **Interrupted upgrades resume faithfully.** The journal records the original old→new tags at begin time; re-running `agx upgrade <name>` completes *that* upgrade (skipping done phases) instead of re-resolving latest — a release that appeared upstream mid-crash can't silently retarget the resume.
 
 `agx upgrade` takes two snapshots before touching anything: a host-data `.tar.zst` at `<data-dir>/.upgrades/<name>-<utc>.tar.zst` and a multipass VM snapshot `pre-upgrade-<name>-<utc>`. Both are listed in the upgrade outcome JSON / human output.
+
+## Plugins Hermes installs on its own
+
+Since v0.23.5, Hermes installs the plugin catalog's "default" plugins into every profile by itself: at
+every container start, when a profile is created, and from CLI runs. On v1.0.0 those are `google` (the
+Gemini provider), `hermes-mobile-app-connector` (phone pairing and push notifications), `qqbot` and
+`weixin` (messaging adapters). Hermes reads the list from its online catalog, so it can grow without a
+new image. It also installs optional Python packages the first time a feature needs them.
+
+agx turns both off: every Hermes container gets `HERMES_DISABLE_LAZY_INSTALLS=1`, so an agent only
+carries what you install. Agents created before this change get it with `agx reseat <name>`; do that
+**before** their first Hermes v1.0 start, or the four plugins are already there. What you install
+explicitly still works, dependencies included: `agx memory enable`, `hermes plugins install <name>
+--yes-deps`, `hermes plugins enable <name>`, `hermes pm install`.
+
+`agx doctor` lists default plugins Hermes already installed (`<name>.default_plugins`), per profile, with
+the command to remove each:
+
+```bash
+agx exec coder -- hermes plugins remove google
+agx exec coder -- hermes -p work plugins remove google   # a named profile
+```
+
+A removed default stays removed. To get Hermes' behaviour back, set the variable to `0` for the agent in
+`docker-compose.override.yml`:
+
+```yaml
+services:
+  hermes-coder:
+    environment:
+      HERMES_DISABLE_LAZY_INSTALLS: "0"
+```
 
 ## How an upgrade runs
 
@@ -86,7 +119,7 @@ flowchart TD
   E --> F["pulled"]
   F --> G["recreated"]
   G --> H["config_migrated<br/>hermes config migrate"]
-  H --> I{"doctor_passed?"}
+  H --> I{"doctor_passed?<br/>gateway answers, then doctor"}
   I -- yes --> J["re-baseline the default tag,<br/>prune old generations"]
   I -- no --> K["automatic rollback:<br/>compose tag reverted"]
 ```

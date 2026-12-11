@@ -127,6 +127,10 @@ def test_hermes_fragment_has_required_mounts(cfg: AgentsConfig) -> None:
     assert s["environment"]["HERMES_UID"] == "${HERMES_UID}"
     assert s["environment"]["HERMES_GID"] == "${HERMES_GID}"
 
+    # No unattended installs: Hermes >= v0.23.5 would otherwise install the
+    # catalog's default plugins into every profile on every boot.
+    assert s["environment"]["HERMES_DISABLE_LAZY_INSTALLS"] == "1"
+
 
 def test_hermes_fragment_never_binds_zero_address(cfg: AgentsConfig) -> None:
     s = hermes_service_fragment(name="coder", cfg=cfg, port=8642, image_tag="v1.0.0")

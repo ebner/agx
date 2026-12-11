@@ -6,6 +6,13 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 
 ## [Unreleased]
 
+### Added
+- `agx doctor`: `<name>.default_plugins` warns when Hermes installed catalog plugins on its own (per profile, with the `hermes plugins remove` command for each), and when an agent's container doesn't have agx's opt-out yet (`agx reseat <name>`). agx never removes plugins itself.
+
+### Changed
+- Hermes agents only carry what you install. Since v0.23.5 Hermes installs the plugin catalog's "default" plugins into every profile by itself (on v1.0.0: `google`, `hermes-mobile-app-connector`, `qqbot`, `weixin`; the online catalog can add more) and installs optional packages on first use. Every Hermes container now gets `HERMES_DISABLE_LAZY_INSTALLS=1`, which turns both off; explicit installs (`agx memory enable`, `hermes plugins install --yes-deps`, `hermes plugins enable`) still work. Reseat before an agent's first Hermes v1.0 start. Set the variable to `0` in `docker-compose.override.yml` to get Hermes' behaviour back. **reseat**
+- `agx upgrade` of a Hermes agent waits (up to 6 minutes) for the gateway to answer on its `/health` endpoint before the health checks, and rolls back if it doesn't. The checks used to pass as soon as the container existed, even while it was still booting; the first start of a Hermes v1.0 image spends about 40 s in its startup scripts. A gateway stopped on purpose isn't waited for.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added

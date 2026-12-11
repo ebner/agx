@@ -675,6 +675,18 @@ def hermes_service_fragment(
             # only succeeds when the user actually opted in.
             "FIRECRAWL_API_KEY": "${FIRECRAWL_API_KEY:-}",
             "FIRECRAWL_API_URL": "${FIRECRAWL_API_URL:-}",
+            # No unattended installs. Hermes >= v0.23.5 installs the plugin
+            # catalog's "default" plugins into every profile on every boot,
+            # profile create and CLI start (v1.0.0: google, Hermes Mobile,
+            # qqbot, weixin; the live catalog can add more), and lazily
+            # installs optional SDKs on first use. This is the only switch
+            # that covers every profile (security.allow_lazy_installs is
+            # per profile, and a new profile starts without it). Explicit
+            # installs (`hermes plugins install --yes-deps`, `plugins
+            # enable`, `hermes pm install`) still work. Upstream calls the
+            # variable internal; doctor's `default_plugins` check notices
+            # if it stops working.
+            "HERMES_DISABLE_LAZY_INSTALLS": "1",
         },
         "mem_limit": cfg.defaults.hermes_mem_limit,
         "cpus": cfg.defaults.hermes_cpus,

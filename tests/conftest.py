@@ -52,6 +52,24 @@ def _no_vm_view_wait(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(compose, "await_vm_view", lambda cfg, host_path: None)
 
 
+@pytest.fixture(autouse=True)
+def _no_gateway_wait(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`ops.wait_for_hermes_gateway` polls the container (mocked in unit
+    tests) until the gateway answers; against a stub it would spin for
+    its full timeout. Tests of the helper itself call the original via
+    ``ops._wait_for_hermes_gateway_impl``."""
+    if request.node.get_closest_marker("multipass"):
+        return
+    from agx_cli import ops
+
+    monkeypatch.setattr(
+        ops, "_wait_for_hermes_gateway_impl", ops.wait_for_hermes_gateway, raising=False
+    )
+    monkeypatch.setattr(
+        ops, "wait_for_hermes_gateway", lambda cfg, svc, agent_name, **kw: "gateway answering"
+    )
+
+
 def _ok(stdout: str = "") -> MpResult:
     return MpResult(stdout=stdout, stderr="", returncode=0)
 

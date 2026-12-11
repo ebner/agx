@@ -370,6 +370,16 @@ def upgrade(
                 journal.advance(CONFIG_MIGRATE_PHASE)
 
             if not journal.is_phase_done("doctor_passed"):
+                if agent_type == "hermes":
+                    # Doctor only needs the container; wait for the agent
+                    # itself, or a still-booting container (Hermes' first
+                    # boot of an image can spend minutes in its init
+                    # scripts) passes. A timeout fails the upgrade and
+                    # rolls it back like any failed check.
+                    _step("doctor_passed", "waiting for the gateway to answer...")
+                    t0 = time.monotonic()
+                    gateway = ops.wait_for_hermes_gateway(cfg, svc, name)
+                    _step("doctor_passed", f"{gateway} ({_fmt_elapsed(t0)})")
                 _step("doctor_passed", "running doctor health checks on the upgraded agent...")
                 # emit=False: upgrade owns this command's single stdout
                 # object — doctor's own table/array would stack a second

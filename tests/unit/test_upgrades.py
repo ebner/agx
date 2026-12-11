@@ -290,6 +290,39 @@ def test_upgrade_reverts_when_doctor_fails(with_coder: Path, mocker, cfg: Agents
     assert doc["services"]["hermes-coder"]["image"].endswith(":v1.0.0")
 
 
+def test_upgrade_waits_for_the_gateway_before_doctor(
+    with_coder: Path, mocker, cfg: AgentsConfig
+) -> None:
+    mocks = _stub_happy_upgrade(mocker, cfg)
+    order: list[str] = []
+    mocker.patch(
+        "agx_cli.ops.wait_for_hermes_gateway",
+        side_effect=lambda *a, **k: order.append("gateway") or "gateway answering",
+    )
+    mocks["doctor"].side_effect = lambda *a, **k: (
+        order.append("doctor") or type("R", (), {"failed": False})()
+    )
+    upgrades.upgrade("coder", tag="v1.0.1", config_path=with_coder)
+    assert order == ["gateway", "doctor"]
+
+
+def test_upgrade_reverts_when_the_gateway_never_answers(
+    with_coder: Path, mocker, cfg: AgentsConfig
+) -> None:
+    mocks = _stub_happy_upgrade(mocker, cfg)
+    from agx_cli.errors import HealthCheckFailure
+
+    mocker.patch(
+        "agx_cli.ops.wait_for_hermes_gateway",
+        side_effect=HealthCheckFailure("coder: the gateway did not answer"),
+    )
+    with pytest.raises(HealthCheckFailure, match="did not answer"):
+        upgrades.upgrade("coder", tag="v1.0.1", config_path=with_coder)
+    mocks["doctor"].assert_not_called()
+    doc = compose.load_compose(cfg.paths.host_data_dir / "docker-compose.yml")
+    assert doc["services"]["hermes-coder"]["image"].endswith(":v1.0.0")
+
+
 def test_upgrade_refuses_unknown_agent(saved_config: Path) -> None:
     with pytest.raises(UserError, match="not in compose"):
         upgrades.upgrade("ghost", tag="v1.0.1", config_path=saved_config)

@@ -54,6 +54,7 @@ Per-agent checks are named after the agent, for example `coder.version`. Checks 
 | `<name>.model_set` | Hermes | `warn` when a provider is configured but the top-level `model:` in `config.yaml` is empty. |
 | `<name>.credential_pool` | Hermes | `fail` when every pooled credential of the primary provider is `exhausted` or `dead`; the detail carries the re-auth one-liner. |
 | `<name>.profile_gateways` | Hermes | `warn` when a profile's gateway should be running but its s6 service is down or its log service is flapping. |
+| `<name>.default_plugins` | Hermes | `warn` when Hermes installed catalog plugins on its own (its "default" plugins, e.g. `google`, `hermes-mobile-app-connector`, `qqbot`, `weixin` on v1.0), per profile, with the `hermes plugins remove` command for each; agx never removes them itself. Also `warn`s when the container lacks `HERMES_DISABLE_LAZY_INSTALLS` (fix: `agx reseat <name>`). `ok` when you set that variable to something else yourself. See [Plugins Hermes installs on its own](/agx/how-to/upgrade-rollback-prune/#plugins-hermes-installs-on-its-own). |
 | `<name>.web_access` | Hermes | Every configured web UI listener outside loopback requires sign-in (`fail` otherwise); `warn` on a listener that doesn't answer, or on the dashboard slot and a Webapp sharing a port. |
 
 ## Summary
@@ -71,7 +72,8 @@ alert on warn+ exit codes. Currently checks:
   data-dir-access + version (compose-pin vs running-image drift) +
   host_view (a registered `agx access mount` view that isn't mounted, or is stale) +
   web_access (every configured web UI listener outside loopback requires sign-in;
-  see "The web UI").
+  see "The web UI") +
+  default_plugins (catalog plugins Hermes installed without being asked).
 - `firecrawl_running` — warns when firecrawl is defined in compose and
   agents are still wired to it but the containers aren't running (the
   state a VM rebuild/migration leaves behind). A stack stopped with
