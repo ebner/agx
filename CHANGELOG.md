@@ -6,6 +6,8 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
 ### Added
 - `agx doctor`: `<name>.firecrawl_sdk` warns when a Hermes agent wired to agx's Firecrawl lacks the Firecrawl SDK, so its web search would fail.
 - `agx doctor`: `<name>.web_keyless` warns per profile where Hermes' anonymous public web search is still on, with the command to turn it off.
@@ -111,7 +113,8 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 
 Initial development; see the git history up to tag `v0.1.1` (2026-05-12).
 
-[Unreleased]: https://github.com/ebner/agx/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/ebner/agx/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/ebner/agx/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/ebner/agx/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ebner/agx/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ebner/agx/compare/v0.1.1...v0.2.0
