@@ -51,7 +51,7 @@ Semantics worth knowing:
 - **`agx create` also starts on the newest upstream release** (GitHub's "latest", never a pre-release) and re-baselines the default once the agent is up. Offline, it falls back to the configured default with a warning; `--pinned` uses the default without asking GitHub, `--image-tag <T>` names one. Tags are always pinned concretely in compose — never `:latest`.
 - **Release tag ≠ image tag.** Hermes images carry the release tag verbatim (`v0.21.6`); OpenClaw images drop the `v` (release `v2026.10.1` → `openclaw/openclaw:2026.10.1`). The toolkit converts automatically, including tags you pass with `--image-tag` / `--tag`, and ignores non-version release tags such as OpenClaw's `linux-stable` desktop channel.
 - **A release without an image is skipped.** Upstream sometimes publishes a GitHub release before (or without) an image under that version tag — Hermes v0.21.7 shipped only as `:stable` / `:latest`. `create` then stays on the configured default with a warning, and `upgrade` refuses before taking any snapshot; pin an existing tag with `--tag` if you need it.
-- **Old upgrade artifacts are pruned automatically.** After every successful upgrade, `agx prune` keeps the newest `[upgrades].keep_generations` (default 2) generations of host archives, `pre-upgrade-*` VM snapshots and superseded image tags per agent. Run `agx prune [name] --dry-run` to see what it would delete; `keep_generations = 0` turns the automatic pass off.
+- **Old upgrade artifacts are pruned automatically.** After every successful upgrade, `agx prune` keeps the newest `[upgrades].keep_generations` (default 2) generations of host archives, `pre-upgrade-*` VM snapshots and superseded image tags per agent. The image each kept archive would roll back to is always kept too, whatever newer images are in the cache. Run `agx prune [name] --dry-run` to see what it would delete; `keep_generations = 0` turns the automatic pass off.
 - **The restored `docker-compose.yml` goes through the same validation as every compose change.**
   agx extracts the rest of the archive first (the old compose may need files only the archive
   holds, such as a removed agent's `.env`), then replaces the compose's
@@ -82,7 +82,8 @@ agx turns both off: every Hermes container gets `HERMES_DISABLE_LAZY_INSTALLS=1`
 carries what you install. Agents created before this change get it with `agx reseat <name>`; do that
 **before** their first Hermes v1.0 start, or the four plugins are already there. What you install
 explicitly still works, dependencies included: `agx memory enable`, `hermes plugins install <name>
---yes-deps`, `hermes plugins enable <name>`, `hermes pm install`.
+--yes-deps`, `hermes plugins enable <name>`, `hermes pm install`. What agx connects itself is installed explicitly too: an agent wired to
+[Firecrawl](/agx/how-to/firecrawl/) gets Hermes' Firecrawl SDK at `agx create`, `agx reseat` and `agx firecrawl up`.
 
 `agx doctor` lists default plugins Hermes already installed (`<name>.default_plugins`), per profile, with
 the command to remove each:

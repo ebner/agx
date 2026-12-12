@@ -55,6 +55,7 @@ Per-agent checks are named after the agent, for example `coder.version`. Checks 
 | `<name>.credential_pool` | Hermes | `fail` when every pooled credential of the primary provider is `exhausted` or `dead`; the detail carries the re-auth one-liner. |
 | `<name>.profile_gateways` | Hermes | `warn` when a profile's gateway should be running but its s6 service is down or its log service is flapping. |
 | `<name>.default_plugins` | Hermes | `warn` when Hermes installed catalog plugins on its own (its "default" plugins, e.g. `google`, `hermes-mobile-app-connector`, `qqbot`, `weixin` on v1.0), per profile, with the `hermes plugins remove` command for each; agx never removes them itself. Also `warn`s when the container lacks `HERMES_DISABLE_LAZY_INSTALLS` (fix: `agx reseat <name>`). `ok` when you set that variable to something else yourself. See [Plugins Hermes installs on its own](/agx/how-to/upgrade-rollback-prune/#plugins-hermes-installs-on-its-own). |
+| `<name>.firecrawl_sdk` | Hermes | Only for agents wired to agx's Firecrawl: `warn` when Hermes' Firecrawl SDK isn't installed, so web search fails (fix: `agx reseat <name>`). |
 | `<name>.web_keyless` | Hermes | `warn` per profile where Hermes' anonymous public web search is on by default (`web.keyless_fallback` unset), with the command to turn it off; `ok` when off or set to `true` by you. See [No anonymous web search](/agx/how-to/firecrawl/#no-anonymous-web-search). |
 | `<name>.web_access` | Hermes | Every configured web UI listener outside loopback requires sign-in (`fail` otherwise); `warn` on a listener that doesn't answer, or on the dashboard slot and a Webapp sharing a port. |
 
@@ -75,7 +76,8 @@ alert on warn+ exit codes. Currently checks:
   web_access (every configured web UI listener outside loopback requires sign-in;
   see "The web UI") +
   default_plugins (catalog plugins Hermes installed without being asked) +
-  web_keyless (anonymous public web search not turned off in a profile).
+  web_keyless (anonymous public web search not turned off in a profile) +
+  firecrawl_sdk (a Firecrawl-wired agent without Hermes' Firecrawl SDK).
 - `firecrawl_running` — warns when firecrawl is defined in compose and
   agents are still wired to it but the containers aren't running (the
   state a VM rebuild/migration leaves behind). A stack stopped with

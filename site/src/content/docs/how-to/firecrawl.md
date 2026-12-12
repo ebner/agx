@@ -86,6 +86,14 @@ Networking: only `firecrawl-api` is reachable, and only over the
 docker network as `http://firecrawl-api:3002`. No host port is
 published; debug via `agx firecrawl logs` or `agx vm shell`.
 
+## The Firecrawl SDK in each agent
+
+Hermes talks to Firecrawl through its Python SDK, which the Hermes image doesn't include. agx turns off Hermes'
+on-demand installs, so it installs the SDK itself into every Hermes agent wired to the stack: at `agx create`,
+`agx reseat` and `agx firecrawl up` (`hermes pm install --extra firecrawl`, then a restart). It adds a dependency
+environment of several hundred MB to the agent's data dir. `agx doctor` warns (`<name>.firecrawl_sdk`) when a wired agent
+lacks it.
+
 ## No anonymous web search
 
 Without a web backend of its own, Hermes sends an agent's searches and page fetches to anonymous public

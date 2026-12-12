@@ -356,12 +356,15 @@ def _resolve_create_tag(
 
 
 def apply_hermes_config_defaults(cfg: AgentsConfig, name: str, svc: str) -> None:
-    """agx's defaults inside a Hermes agent's config.yaml, per profile:
-    ``web.keyless_fallback: false`` (no anonymous public web search, see
-    ``hermes_config.turn_off_keyless_web``). Waits for the gateway first,
-    so Hermes' init scripts have written config.yaml and are done with it.
-    Best-effort: a failure warns (doctor's ``web_keyless`` check keeps
-    pointing at it) and never fails create or reseat.
+    """agx's defaults inside a Hermes agent, applied after create and
+    reseat: ``web.keyless_fallback: false`` in every profile's config.yaml
+    (no anonymous public web search, see
+    ``hermes_config.turn_off_keyless_web``), and the Firecrawl SDK when the
+    agent is wired to agx's Firecrawl (``hermes_deps``). Waits for the
+    gateway first, so Hermes' init scripts have written config.yaml and are
+    done with it. Best-effort: a failure warns (doctor's ``web_keyless`` /
+    ``firecrawl_sdk`` checks keep pointing at it) and never fails create or
+    reseat.
     """
     from agx_cli import hermes_config, ops
 
@@ -378,6 +381,17 @@ def apply_hermes_config_defaults(cfg: AgentsConfig, name: str, svc: str) -> None
         ui.progress(
             f"turned off Hermes' anonymous web-search fallback (web.keyless_fallback: false) "
             f"in {name!r}: {', '.join(changed)}"
+        )
+    # Unattended installs are off, so the Firecrawl SDK an agent wired to
+    # agx's Firecrawl needs is installed explicitly (hermes_deps).
+    from agx_cli import hermes_deps
+
+    try:
+        hermes_deps.ensure_firecrawl_sdk(cfg, name, svc)
+    except (HealthCheckFailure, UserError, RuntimeFailure) as e:
+        ui.warn(
+            f"could not install Hermes' Firecrawl SDK into {name!r} ({e}); its web search "
+            f"fails until it is: `{hermes_deps.install_command(name)}`, then `agx restart {name}`"
         )
 
 

@@ -228,6 +228,7 @@ def doctor(
             _check_profile_gateways(cfg, svc, agent_name, report)
             _check_web_access(cfg, svc, agent_name, report)
             _check_hermes_homes(cfg, svc, agent_name, report)
+            _check_firecrawl_sdk(cfg, svc, agent_name, report)
 
     if emit:
         _emit_doctor_table(report)
@@ -1570,6 +1571,35 @@ def _report_web_keyless(
         report.add(check, "ok", f"on by your choice in {', '.join(chosen)}")
     else:
         report.add(check, "ok", "anonymous public web search off")
+
+
+def _check_firecrawl_sdk(
+    cfg: AgentsConfig, svc: str, agent_name: str, report: DoctorReport
+) -> None:
+    """``warn`` when a Hermes agent wired to agx's Firecrawl lacks the
+    Firecrawl SDK: Hermes installs it on first use only when unattended
+    installs are on, and agx turns them off, so its web search would fail.
+    No row for an agent without Firecrawl or a stopped container."""
+    from agx_cli import hermes_deps
+
+    check = f"{agent_name}.firecrawl_sdk"
+    try:
+        state = hermes_deps.firecrawl_sdk(cfg, svc)
+    except RuntimeFailure as e:
+        report.add(check, "warn", str(e))
+        return
+    if state is None or not state.wired:
+        return
+    if state.present:
+        report.add(check, "ok", "installed")
+    else:
+        report.add(
+            check,
+            "warn",
+            "wired to Firecrawl but the SDK isn't installed, so web search fails: "
+            f"`agx reseat {agent_name}` installs it (or "
+            f"`{hermes_deps.install_command(agent_name)}`, then `agx restart {agent_name}`)",
+        )
 
 
 _CREDENTIAL_BAD_STATUSES: Final = frozenset({"exhausted", "dead"})

@@ -72,7 +72,7 @@ from agx_cli.compose import (
     FIRECRAWL_SERVICE_PREFIX,
 )
 from agx_cli.config import AgentsConfig
-from agx_cli.errors import RuntimeFailure, UserError
+from agx_cli.errors import CliError, RuntimeFailure, UserError
 
 
 def _docker_arch() -> str:
@@ -370,7 +370,33 @@ def up(
             "created). Run `agx reseat <name>` to recreate each one."
             "\nAffected:\n  " + "\n  ".join(needs_recreate)
         )
+    sdk_installed = _ensure_sdk_in_wired_hermes_agents(
+        cfg, [a for a in wired if a in _hermes_agents(cfg) and a not in needs_recreate]
+    )
+    payload["sdk_installed"] = sdk_installed
     return payload
+
+
+def _ensure_sdk_in_wired_hermes_agents(cfg: AgentsConfig, agents: list[str]) -> list[str]:
+    """Install Hermes' Firecrawl SDK into wired Hermes agents that lack it
+    (agx turns Hermes' on-demand installs off, see ``hermes_deps``).
+    Best-effort per agent; a stopped agent gets it at its next reseat."""
+    from agx_cli import hermes_deps
+
+    installed: list[str] = []
+    for agent in agents:
+        svc = f"hermes-{agent}"
+        try:
+            with compose.acquire_lock(cfg.paths.host_data_dir):
+                if hermes_deps.ensure_firecrawl_sdk(cfg, agent, svc):
+                    installed.append(agent)
+        except CliError as e:
+            ui.warn(
+                f"could not install Hermes' Firecrawl SDK into {agent!r} ({e}); its web search "
+                f"fails until it is: `{hermes_deps.install_command(agent)}`, then "
+                f"`agx restart {agent}`"
+            )
+    return installed
 
 
 def down(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> None:

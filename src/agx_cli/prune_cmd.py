@@ -29,14 +29,17 @@ Two entry points:
 
 Image pruning is repo-scoped, not per-agent — two Hermes agents share
 ``nousresearch/hermes-agent`` — so a tag is deletable only when NO
-compose service references it AND it isn't the ``defaults.*_image_tag``
-baseline for future ``agx create``. Only the agent-image repos
+compose service references it, it isn't the ``defaults.*_image_tag``
+baseline for future ``agx create``, AND no kept upgrade archive of any
+agent names it (the image ``agx rollback`` would restore; until 2026-12
+an unrelated newer tag in the cache could push it out). Only the agent-image repos
 (hermes/openclaw) are ever touched: firecrawl/ollama/openviking images
 are digest-pinned sidecars owned by their own up/down commands.
 """
 
 from __future__ import annotations
 
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -128,10 +131,73 @@ def _referenced_tags(cfg: AgentsConfig, repo: str) -> set[str]:
     return tags
 
 
+def _kept_archives(cfg: AgentsConfig, keep: int) -> list[Path]:
+    """Every agent's upgrade archives that a prune with ``keep`` leaves."""
+    from agx_cli.upgrades import _host_archive_re
+
+    upgrades_dir = cfg.paths.host_data_dir / ".upgrades"
+    if not upgrades_dir.is_dir():
+        return []
+    kept: list[Path] = []
+    for agent_name, _agent_type in _agents_in_compose(cfg):
+        pattern = _host_archive_re(agent_name)
+        candidates = sorted(p for p in upgrades_dir.iterdir() if pattern.fullmatch(p.name))
+        kept.extend(candidates[-keep:] if keep else [])
+    return kept
+
+
+def _archive_image_tags(archive: Path, repo: str) -> set[str]:
+    """Tags of ``repo`` named by the ``docker-compose.yml`` inside an
+    upgrade archive: the images the agents ran before that upgrade, which
+    ``agx rollback`` restores. Read with the host's tar (streams the whole
+    archive: ~2 s for 450 MB). Raises :class:`OSError` when it can't."""
+    result = subprocess.run(
+        ["tar", "--zstd", "-xOf", str(archive), "docker-compose.yml"],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        err = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise OSError(f"{archive.name}: {err[-1] if err else 'tar rc=' + str(result.returncode)}")
+    from ruamel.yaml import YAML
+    from ruamel.yaml.error import YAMLError
+
+    try:
+        doc = YAML(typ="safe").load(result.stdout.decode("utf-8", "replace")) or {}
+    except YAMLError as e:
+        raise OSError(f"{archive.name}: docker-compose.yml unreadable ({e})") from e
+    if not isinstance(doc, dict):
+        raise OSError(f"{archive.name}: docker-compose.yml is not a mapping")
+    prefix = repo + ":"
+    tags: set[str] = set()
+    for svc in (doc.get("services") or {}).values():
+        image = str(svc.get("image", "") or "") if isinstance(svc, dict) else ""
+        if image.startswith(prefix):
+            tags.add(image[len(prefix) :])
+    return tags
+
+
+def _rollback_tags(cfg: AgentsConfig, repo: str, keep: int) -> set[str] | None:
+    """Tags of ``repo`` any kept upgrade archive needs for a rollback;
+    ``None`` when an archive couldn't be read (then keep every image)."""
+    tags: set[str] = set()
+    for archive in _kept_archives(cfg, keep):
+        try:
+            tags |= _archive_image_tags(archive, repo)
+        except OSError as e:
+            ui.warn(
+                f"could not read the image tag from upgrade archive {e} — keeping every "
+                f"{repo} image, since one of them may be what `agx rollback` restores"
+            )
+            return None
+    return tags
+
+
 def _plan_images(cfg: AgentsConfig, repos: set[str], keep: int) -> list[str]:
     """Superseded agent-image tags: everything in the VM's cache for the
     given repos except the ``keep`` newest tags (by CreatedAt, whatever
-    they are), compose-referenced tags, and the defaults baseline.
+    they are), compose-referenced tags, the defaults baseline, and the
+    tags the kept upgrade archives would roll back to.
 
     "Newest ``keep``" rather than "referenced + ``keep - 1`` spares":
     the auto-prune hook runs before ``_persist_default_tag`` bumps the
@@ -156,7 +222,10 @@ def _plan_images(cfg: AgentsConfig, repos: set[str], keep: int) -> list[str]:
         if result.returncode != 0:
             ui.warn(f"could not list {repo} images (VM down?) — skipping image prune")
             continue
-        protected = _referenced_tags(cfg, repo)
+        rollback = _rollback_tags(cfg, repo, keep)
+        if rollback is None:
+            continue
+        protected = _referenced_tags(cfg, repo) | rollback
         tagged: list[tuple[str, str]] = []  # (created_at, tag)
         for line in result.stdout.splitlines():
             parts = line.strip().split("\t")

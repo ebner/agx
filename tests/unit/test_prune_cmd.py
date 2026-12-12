@@ -317,3 +317,119 @@ def test_auto_prune_no_op_on_clean_state(cfg: AgentsConfig, mocker: Any) -> None
     result = prune_cmd.auto_prune_after_upgrade(cfg, "coder")
     assert result is not None
     assert result.archives == [] and result.snapshots == [] and result.images == []
+
+
+# ---------- rollback images (tags named by kept upgrade archives) ----------
+
+
+def _compose_for(tag: str, svc: str = "hermes-coder") -> bytes:
+    return f"services:\n  {svc}:\n    image: nousresearch/hermes-agent:{tag}\n".encode()
+
+
+def _stub_tar(mocker: Any, by_archive: dict[str, bytes | None]) -> Any:
+    """``tar --zstd -xOf <archive> docker-compose.yml`` → that archive's
+    compose text (``None`` = unreadable)."""
+    import subprocess
+
+    def fake_run(argv: list[str], **_kw: Any) -> subprocess.CompletedProcess[bytes]:
+        name = Path(argv[3]).name
+        out = by_archive.get(name)
+        if out is None:
+            return subprocess.CompletedProcess(argv, 2, b"", b"tar: unexpected EOF")
+        return subprocess.CompletedProcess(argv, 0, out, b"")
+
+    return mocker.patch("agx_cli.prune_cmd.subprocess.run", side_effect=fake_run)
+
+
+def _images(mocker: Any, rows: list[tuple[str, str]]) -> None:
+    mocker.patch("agx_cli.mp.exec_in_vm", return_value=_ok(_docker_images_stdout(rows)))
+
+
+def test_plan_images_keeps_the_rollback_image_of_a_kept_archive(
+    cfg: AgentsConfig, mocker: Any
+) -> None:
+    """The live case: after an upgrade to v1.0.2, a tag only test agents
+    used (v1.0.0, newer) pushed the agent's rollback image (v0.23.4) out
+    of the newest-2 window."""
+    cfg.defaults.hermes_image_tag = "v1.0.2"
+    (cfg.paths.host_data_dir / "docker-compose.yml").write_text(
+        _compose_for("v1.0.2").decode(), encoding="utf-8"
+    )
+    _write_archives(cfg, ["coder-20261211T225839Z.tar.zst"])
+    _stub_tar(mocker, {"coder-20261211T225839Z.tar.zst": _compose_for("v0.23.4")})
+    _images(
+        mocker,
+        [
+            ("v1.0.2", "2026-12-10 05:00:00 +0000 UTC"),
+            ("v1.0.0", "2026-12-08 05:00:00 +0000 UTC"),
+            ("v0.23.6", "2026-12-02 05:00:00 +0000 UTC"),
+            ("v0.23.4", "2026-11-24 05:00:00 +0000 UTC"),
+        ],
+    )
+    doomed = prune_cmd._plan_images(cfg, {"nousresearch/hermes-agent"}, keep=2)
+    assert doomed == ["nousresearch/hermes-agent:v0.23.6"]
+
+
+def test_plan_images_keeps_every_image_when_an_archive_is_unreadable(
+    cfg: AgentsConfig, mocker: Any
+) -> None:
+    _write_archives(cfg, ["coder-20261211T225839Z.tar.zst"])
+    _stub_tar(mocker, {"coder-20261211T225839Z.tar.zst": None})
+    _images(
+        mocker,
+        [("v1.0.0", "2026-12-08 05:00:00 +0000 UTC"), ("v0.1.0", "2026-01-01 05:00:00 +0000 UTC")],
+    )
+    warn = mocker.patch("agx_cli.ui.warn")
+    assert prune_cmd._plan_images(cfg, {"nousresearch/hermes-agent"}, keep=1) == []
+    assert "keeping every" in warn.call_args.args[0]
+
+
+def test_rollback_tags_cover_every_agents_kept_archives(cfg: AgentsConfig, mocker: Any) -> None:
+    """An upgrade of one agent must not delete another agent's rollback
+    image; archives pruned anyway (older than keep) don't count."""
+    (cfg.paths.host_data_dir / "docker-compose.yml").write_text(
+        "services:\n"
+        "  hermes-coder:\n    image: nousresearch/hermes-agent:v1.0.2\n"
+        "  hermes-personal:\n    image: nousresearch/hermes-agent:v1.0.2\n",
+        encoding="utf-8",
+    )
+    _write_archives(
+        cfg,
+        [
+            "coder-20261101T000000Z.tar.zst",
+            "coder-20261201T000000Z.tar.zst",
+            "personal-20261205T000000Z.tar.zst",
+        ],
+    )
+    tar = _stub_tar(
+        mocker,
+        {
+            "coder-20261101T000000Z.tar.zst": _compose_for("v0.21.0"),
+            "coder-20261201T000000Z.tar.zst": _compose_for("v0.23.4"),
+            "personal-20261205T000000Z.tar.zst": _compose_for("v0.23.6", "hermes-personal"),
+        },
+    )
+    assert prune_cmd._rollback_tags(cfg, "nousresearch/hermes-agent", keep=1) == {
+        "v0.23.4",
+        "v0.23.6",
+    }
+    assert tar.call_args.args[0][:3] == ["tar", "--zstd", "-xOf"]
+
+
+def test_archive_image_tags_reads_a_real_archive(cfg: AgentsConfig, tmp_path: Path) -> None:
+    """End to end through the host's tar (needs GNU tar with zstd)."""
+    import shutil
+    import subprocess
+
+    if shutil.which("tar") is None or shutil.which("zstd") is None:
+        pytest.skip("tar or zstd not available")
+    src = tmp_path / "src"
+    (src / "coder" / ".data").mkdir(parents=True)
+    (src / "coder" / ".data" / "state.db").write_bytes(b"x" * 1000)
+    (src / "docker-compose.yml").write_bytes(_compose_for("v0.23.4"))
+    archive = tmp_path / "coder-20261211T225839Z.tar.zst"
+    subprocess.run(
+        ["tar", "--zstd", "-cf", str(archive), "-C", str(src), "coder", "docker-compose.yml"],
+        check=True,
+    )
+    assert prune_cmd._archive_image_tags(archive, "nousresearch/hermes-agent") == {"v0.23.4"}
