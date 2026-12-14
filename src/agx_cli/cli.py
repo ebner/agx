@@ -39,6 +39,7 @@ from agx_cli import (
     tailscale_cmd,
     ui,
     upgrades,
+    web_cmd,
 )
 from agx_cli import (
     codex as codex_mod,
@@ -1495,6 +1496,111 @@ def firecrawl_status() -> None:
 def firecrawl_logs(service: str | None, follow: bool, since: str | None) -> None:
     """Tail logs from a firecrawl service (default: api)."""
     _run(firecrawl_cmd.logs, service=service, follow=follow, since=since)
+
+
+# ---------- HTTPS for agent web UIs ----------
+
+
+@main.group("web")
+def web_group() -> None:
+    """HTTPS for agent web UIs under your own domain, tailnet only.
+
+    Each exposed agent gets https://<agent>.<web.domain> on port 443 of the
+    VM's tailnet address, with one wildcard certificate from Let's Encrypt
+    (DNS-01 at Cloudflare, renewed daily by an agx cron entry). Sign-in stays
+    on: an agent is only routed after agx proved its web UI requires it.
+    Start with `set-domain` and `set-token`, then `up`, then `expose <agent>`.
+    libvirt with the data dir on the host only.
+    """
+
+
+@web_group.command("set-domain")
+@click.argument("domain")
+def web_set_domain(domain: str) -> None:
+    """Set the parent domain (agents become <agent>.<domain>)."""
+    _run(web_cmd.set_domain, domain)
+
+
+@web_group.command("set-token")
+@click.option(
+    "--file",
+    "token_file",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="File holding a Cloudflare API token with Zone:Read + DNS:Edit on one zone.",
+)
+def web_set_token(token_file: Path) -> None:
+    """Store the Cloudflare API token (0600; only lego ever gets it)."""
+    _run(web_cmd.set_token, token_file=token_file)
+
+
+@web_group.command("up")
+@click.option(
+    "--upgrade", is_flag=True, help="Re-resolve the Caddy and lego images to new digests."
+)
+def web_up(upgrade: bool) -> None:
+    """Set up or start the proxy: DNS record, certificate, proxy, tailnet :443."""
+    _run(web_cmd.up, upgrade=upgrade)
+
+
+@web_group.command("expose")
+@click.argument("name")
+def web_expose(name: str) -> None:
+    """Serve an agent's web UI at https://<name>.<web.domain> (sign-in proven first)."""
+    _run(web_cmd.expose, name)
+
+
+@web_group.command("unexpose")
+@click.argument("name")
+def web_unexpose(name: str) -> None:
+    """Stop serving an agent's web UI (route first, then its network and settings)."""
+    _run(web_cmd.unexpose, name)
+
+
+@web_group.command("mobile")
+@click.argument("name")
+@click.option("--profile", default=None, help="Named Hermes profile (default: the main one).")
+def web_mobile(name: str, profile: str | None) -> None:
+    """Install Hermes' mobile-app connector in an exposed agent (asks first)."""
+    _run(web_cmd.mobile, name, profile=profile)
+
+
+@web_group.command("renew")
+@click.option(
+    "--cron", is_flag=True, help="Run from the daily cron entry (quiet unless something changed)."
+)
+@click.option("--force", is_flag=True, help="Renew now even if the certificate isn't due.")
+def web_renew(cron: bool, force: bool) -> None:
+    """Renew the wildcard certificate when due and reload the proxy."""
+    _run(web_cmd.renew, cron=cron, force=force)
+
+
+@web_group.command("status")
+def web_status() -> None:
+    """Show the domain, certificate and exposed agents."""
+    _run(web_cmd.status)
+
+
+@web_group.command("logs")
+@click.option("--tail", default=200, show_default=True, help="Lines to show.")
+def web_logs(tail: int) -> None:
+    """Show the proxy's log."""
+    _run(web_cmd.logs, tail=tail)
+
+
+@web_group.command("down")
+def web_down() -> None:
+    """Stop the proxy and remove the tailnet :443 entry (agents stay configured)."""
+    _run(web_cmd.down)
+
+
+@web_group.command("destroy")
+@click.option(
+    "--purge", is_flag=True, help="Also delete the stored token, ACME account and certificates."
+)
+def web_destroy(purge: bool) -> None:
+    """Unexpose every agent and remove the proxy, DNS record, :443 entry and cron entry."""
+    _run(web_cmd.destroy, purge=purge)
 
 
 # ---------- honcho memory server ----------

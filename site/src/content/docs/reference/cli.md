@@ -66,6 +66,7 @@ Commands:
   tailscale      Tailnet access to the VM (tailscaled as a VM-OS systemd service).
   upgrade        Upgrade an agent (or every agent with ``--all``).
   vm             VM lifecycle (selected backend).
+  web            HTTPS for agent web UIs under your own domain, tailnet only.
 ```
 
 ## agx access
@@ -1716,5 +1717,164 @@ Usage: agx vm stop [OPTIONS]
   Stop the VM.
 
 Options:
+  -h, --help  Show this message and exit.
+```
+
+## agx web
+
+```text
+Usage: agx web [OPTIONS] COMMAND [ARGS]...
+
+  HTTPS for agent web UIs under your own domain, tailnet only.
+
+  Each exposed agent gets https://<agent>.<web.domain> on port 443 of the VM's tailnet address, with
+  one wildcard certificate from Let's Encrypt (DNS-01 at Cloudflare, renewed daily by an agx cron
+  entry). Sign-in stays on: an agent is only routed after agx proved its web UI requires it. Start
+  with `set-domain` and `set-token`, then `up`, then `expose <agent>`. libvirt with the data dir on
+  the host only.
+
+Options:
+  -h, --help  Show this message and exit.
+
+Commands:
+  destroy     Unexpose every agent and remove the proxy, DNS record, :443 entry and cron entry.
+  down        Stop the proxy and remove the tailnet :443 entry (agents stay configured).
+  expose      Serve an agent's web UI at https://<name>.<web.domain> (sign-in proven first).
+  logs        Show the proxy's log.
+  mobile      Install Hermes' mobile-app connector in an exposed agent (asks first).
+  renew       Renew the wildcard certificate when due and reload the proxy.
+  set-domain  Set the parent domain (agents become <agent>.<domain>).
+  set-token   Store the Cloudflare API token (0600; only lego ever gets it).
+  status      Show the domain, certificate and exposed agents.
+  unexpose    Stop serving an agent's web UI (route first, then its network and settings).
+  up          Set up or start the proxy: DNS record, certificate, proxy, tailnet :443.
+```
+
+## agx web destroy
+
+```text
+Usage: agx web destroy [OPTIONS]
+
+  Unexpose every agent and remove the proxy, DNS record, :443 entry and cron entry.
+
+Options:
+  --purge     Also delete the stored token, ACME account and certificates.
+  -h, --help  Show this message and exit.
+```
+
+## agx web down
+
+```text
+Usage: agx web down [OPTIONS]
+
+  Stop the proxy and remove the tailnet :443 entry (agents stay configured).
+
+Options:
+  -h, --help  Show this message and exit.
+```
+
+## agx web expose
+
+```text
+Usage: agx web expose [OPTIONS] NAME
+
+  Serve an agent's web UI at https://<name>.<web.domain> (sign-in proven first).
+
+Options:
+  -h, --help  Show this message and exit.
+```
+
+## agx web logs
+
+```text
+Usage: agx web logs [OPTIONS]
+
+  Show the proxy's log.
+
+Options:
+  --tail INTEGER  Lines to show.  [default: 200]
+  -h, --help      Show this message and exit.
+```
+
+## agx web mobile
+
+```text
+Usage: agx web mobile [OPTIONS] NAME
+
+  Install Hermes' mobile-app connector in an exposed agent (asks first).
+
+Options:
+  --profile TEXT  Named Hermes profile (default: the main one).
+  -h, --help      Show this message and exit.
+```
+
+## agx web renew
+
+```text
+Usage: agx web renew [OPTIONS]
+
+  Renew the wildcard certificate when due and reload the proxy.
+
+Options:
+  --cron      Run from the daily cron entry (quiet unless something changed).
+  --force     Renew now even if the certificate isn't due.
+  -h, --help  Show this message and exit.
+```
+
+## agx web set-domain
+
+```text
+Usage: agx web set-domain [OPTIONS] DOMAIN
+
+  Set the parent domain (agents become <agent>.<domain>).
+
+Options:
+  -h, --help  Show this message and exit.
+```
+
+## agx web set-token
+
+```text
+Usage: agx web set-token [OPTIONS]
+
+  Store the Cloudflare API token (0600; only lego ever gets it).
+
+Options:
+  --file FILE  File holding a Cloudflare API token with Zone:Read + DNS:Edit on one zone.
+               [required]
+  -h, --help   Show this message and exit.
+```
+
+## agx web status
+
+```text
+Usage: agx web status [OPTIONS]
+
+  Show the domain, certificate and exposed agents.
+
+Options:
+  -h, --help  Show this message and exit.
+```
+
+## agx web unexpose
+
+```text
+Usage: agx web unexpose [OPTIONS] NAME
+
+  Stop serving an agent's web UI (route first, then its network and settings).
+
+Options:
+  -h, --help  Show this message and exit.
+```
+
+## agx web up
+
+```text
+Usage: agx web up [OPTIONS]
+
+  Set up or start the proxy: DNS record, certificate, proxy, tailnet :443.
+
+Options:
+  --upgrade   Re-resolve the Caddy and lego images to new digests.
   -h, --help  Show this message and exit.
 ```

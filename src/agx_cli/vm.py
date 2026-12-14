@@ -548,6 +548,9 @@ def take_snapshot(
                     libvirt_mod.wait_for_ssh(cfg.vm.name, wait_cloud_init=False)
 
         honcho_cmd.record_snapshot(cfg, full_name)
+        from agx_cli import web_cmd
+
+        web_cmd.record_snapshot(cfg, full_name)
     if emit:
         ui.emit({"vm": cfg.vm.name, "snapshot": full_name}, human=f"snapshot: {full_name}")
     return full_name
@@ -607,6 +610,9 @@ def restore_snapshot(
 
     # before anything stops: the snapshot's Docker state must match Honcho's
     honcho_cmd.check_snapshot_restore(cfg, snapshot_name)
+    from agx_cli import web_cmd
+
+    web_cmd.check_snapshot_restore(cfg, snapshot_name)
 
     requires_downtime = cfg.vm.backend == "libvirt" and not cfg.paths.data_dir_in_vm
     was_running = requires_downtime and _vm_running(cfg.vm.name)
@@ -636,6 +642,7 @@ def restore_snapshot(
     with lock:
         # again under the lock: a Honcho upgrade may have run meanwhile
         honcho_cmd.check_snapshot_restore(cfg, snapshot_name)
+        web_cmd.check_snapshot_restore(cfg, snapshot_name)
         if was_running:
             ui.info(f"stopping {cfg.vm.name!r} for restore...")
             mp.stop_vm(cfg.vm.name)
@@ -656,6 +663,7 @@ def restore_snapshot(
 
                     libvirt_mod.wait_for_ssh(cfg.vm.name, wait_cloud_init=False)
         honcho_cmd.after_snapshot_restore(cfg, lock_held=True)
+        web_cmd.after_snapshot_restore(cfg, lock_held=True)
 
     if emit:
         ui.emit({"vm": cfg.vm.name, "restored": snapshot_id}, human=f"restored: {snapshot_id}")
@@ -902,6 +910,11 @@ def rebuild(
                 honcho_cmd.up_locked(cfg, lock_held=True)
             if "honcho_reattached" in journal.phases:
                 journal.advance("honcho_reattached")
+            from agx_cli import web_cmd
+
+            hint = web_cmd.rebuild_hint(cfg)
+            if hint:
+                ui.warn(hint)
 
         if not journal.is_phase_done("services_started"):
             # `docker compose up -d` per service via compose_runner, so a

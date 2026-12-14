@@ -233,6 +233,10 @@ def down(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> None:
     cfg = cfg_mod.load(config_path)
     _require_vm_backend(cfg)
     with compose.acquire_lock(cfg.paths.host_data_dir):
+        from agx_cli import web_cmd
+
+        # agx web's :443 entry and DNS record point at this node
+        web_cmd.refuse_while_up(cfg, "disconnecting the VM from the tailnet")
         result = mp.exec_in_vm(cfg.vm.name, "sudo", "tailscale", "down", check=False)
         if result.returncode != 0:
             raise RuntimeFailure(f"tailscale down failed: {result.stderr.strip()[-300:]}")

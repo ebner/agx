@@ -48,7 +48,7 @@ All three run the same commands; the differences are in [Backends](https://ebner
 
 ## Security model
 
-The VM is the outer trust boundary and one rootless container per agent the inner one; under `bare_metal` the host itself is the boundary. Agent containers never get the Docker socket, so Hermes' docker sandbox isn't available and the LLM's tools run inside the agent's own container. The web UI is off by default and, once published beyond loopback, must require sign-in, which `agx doctor` checks. Details: [threat model](https://ebner.github.io/agx/concepts/threat-model/).
+The VM is the outer trust boundary and one rootless container per agent the inner one; under `bare_metal` the host itself is the boundary. Agent containers never get the Docker socket, so Hermes' docker sandbox isn't available and the LLM's tools run inside the agent's own container. The web UI is off by default and, once published beyond loopback, must require sign-in, which `agx doctor` checks. `agx web` serves it over HTTPS under your own domain on the tailnet, behind a proxy that routes an agent only after proving its sign-in works. Details: [threat model](https://ebner.github.io/agx/concepts/threat-model/).
 
 ## Start here
 

@@ -712,10 +712,17 @@ def user_override_entries(cfg: AgentsConfig, agent: str, svc: str) -> list[str]:
     if not isinstance(block, dict):
         return []
     ours = toolkit_override_volumes(cfg, agent)
+    # `agx web expose` writes the service's `networks` (recorded in the
+    # agent's .web.json); it's the toolkit's as long as it is unchanged.
+    from agx_cli import web_cmd  # lazy: keep import cycles out
+
+    web_networks = web_cmd.managed_networks(cfg).get(svc)
     out: list[str] = []
     for key, value in block.items():
         if key == "volumes" and isinstance(value, list):
             out.extend(f"volumes: {v}" for v in value if v not in ours)
+        elif key == "networks" and web_cmd.owns_networks(value, web_networks):
+            continue
         else:
             out.append(str(key))
     return out

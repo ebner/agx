@@ -353,6 +353,8 @@ def test_allowlist_set_is_what_we_advertise() -> None:
                 LLAMACPP_IMAGE_BASE,
                 HONCHO_IMAGE_BASE,
                 PGVECTOR_IMAGE_BASE,
+                "caddy",
+                "goacme/lego",
             }
         )
         == ALLOWED_IMAGE_BASES

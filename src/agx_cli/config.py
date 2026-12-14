@@ -464,6 +464,66 @@ class HonchoConfig(BaseModel):
         return v
 
 
+class WebConfig(BaseModel):
+    """``agx web``: HTTPS for agent web UIs under the user's own domain,
+    tailnet only. ``domain`` is the parent of the agent names
+    (``<agent>.<domain>``); one wildcard certificate ``*.<domain>`` from an
+    ACME CA via DNS-01 at Cloudflare, served by a Caddy proxy in the VM."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    domain: str = ""
+    # VM-loopback port of the proxy's TLS listener; tailscaled forwards the
+    # node's :443 to it (TCP passthrough).
+    tls_port: int = Field(default=18443, ge=1024, le=65535)
+    # Internal docker network between the proxy and exposed agents. Fixed
+    # after the first `agx web up` (agents trust the proxy's address in it).
+    subnet: str = "172.31.250.0/24"
+    acme_email: str = ""
+    # lego server shortcode or URL ("letsencrypt", "letsencrypt-staging", ...)
+    acme_server: str = "letsencrypt"
+    renew_days: int = Field(default=30, ge=1, le=60)
+
+    @field_validator("domain")
+    @classmethod
+    def _validate_domain(cls, v: str) -> str:
+        v = v.strip().lower().rstrip(".")
+        if v and not re.fullmatch(
+            r"(?=.{4,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", v
+        ):
+            raise ValueError("web.domain must be a DNS name like agents.example.com")
+        return v
+
+    @field_validator("subnet")
+    @classmethod
+    def _validate_subnet(cls, v: str) -> str:
+        import ipaddress
+
+        try:
+            net = ipaddress.ip_network(v, strict=True)
+        except ValueError as e:
+            raise ValueError("web.subnet must be an IPv4 network like 172.31.250.0/24") from e
+        if net.version != 4 or not 16 <= net.prefixlen <= 26 or not net.is_private:
+            raise ValueError("web.subnet must be a private IPv4 /16../26 network")
+        return str(net)
+
+    @field_validator("acme_email")
+    @classmethod
+    def _validate_email(cls, v: str) -> str:
+        v = v.strip()
+        if v and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v):
+            raise ValueError("web.acme_email must be an email address")
+        return v
+
+    @field_validator("acme_server")
+    @classmethod
+    def _validate_server(cls, v: str) -> str:
+        v = v.strip()
+        if not (re.fullmatch(r"[a-z0-9-]+", v) or v.startswith("https://")):
+            raise ValueError("web.acme_server must be a lego shortcode or an https:// URL")
+        return v
+
+
 class AgentsConfig(BaseModel):
     """Top-level toolkit config."""
 
@@ -480,6 +540,7 @@ class AgentsConfig(BaseModel):
     doctor_cron: DoctorCronConfig = Field(default_factory=DoctorCronConfig)
     upgrades: UpgradesConfig = Field(default_factory=UpgradesConfig)
     honcho: HonchoConfig = Field(default_factory=HonchoConfig)
+    web: WebConfig = Field(default_factory=WebConfig)
 
 
 def load(path: Path = DEFAULT_CONFIG_PATH) -> AgentsConfig:

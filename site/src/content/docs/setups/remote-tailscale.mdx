@@ -29,6 +29,9 @@ Tailscale runs as a system service in the VM, not as a container. Ports the tool
 
 ## Publish the web UI on the tailnet
 
+For HTTPS under your own domain on port 443, use [HTTPS for agent web UIs](/agx/how-to/https/) (`agx web`) instead
+of the plain port below.
+
 Hermes' browser UI (the gateway Webapp) is off by default. [The web UI](/agx/how-to/web-ui/) walks
 through turning it on; for tailnet access, publish its port in `docker-compose.override.yml` on the VM's **Tailscale
 address** (`agx vm shell`, then `tailscale ip -4`), not on every interface:

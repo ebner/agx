@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from agx_cli import prune_cmd as prune_cmd_mod
 
 from agx_cli import archive as archive_mod
-from agx_cli import backup_tags, compose, compose_runner, mp, ops, ui
+from agx_cli import backup_tags, compose, compose_runner, mp, ops, ui, web_cmd
 from agx_cli import config as cfg_mod
 from agx_cli import vm as vm_mod
 from agx_cli.agents_cmd import _detect_type_from_compose
@@ -637,6 +637,7 @@ def rollback(
 
         # before the confirmation and before anything stops
         honcho_cmd.check_snapshot_restore(cfg, vm_snap_name)
+        web_cmd.check_snapshot_restore(cfg, vm_snap_name)
     # A VM-snapshot restore reverts agent data too when it lives on the
     # VM disk — for every agent in the VM, not just this one.
     vm_reverts_all_data = bool(vm_snap_name) and cfg.paths.data_dir_in_vm
@@ -667,6 +668,7 @@ def rollback(
             # again under the lock, BEFORE the host archive is applied: a
             # Honcho upgrade may have run while the prompt was open
             honcho_cmd.check_snapshot_restore(cfg, vm_snap_name)
+            web_cmd.check_snapshot_restore(cfg, vm_snap_name)
         # Resolve the agent's service so the container can be stopped
         # before extraction and recreated afterwards. Rolling back a
         # REMOVED agent's archive is legitimate — there's simply no
@@ -993,7 +995,11 @@ def _restore_host_snapshot(cfg: AgentsConfig, archive_path: Path) -> None:
         )
         if old_compose is not None:
             doc = compose._yaml().load(old_compose)
-            honcho_cmd.merge_blocks(doc, honcho_cmd.current_blocks(compose.read_compose_doc(cfg)))
+            current = compose.read_compose_doc(cfg)
+            honcho_cmd.merge_blocks(doc, honcho_cmd.current_blocks(current))
+            # same for the web proxy + networks: today's override may
+            # reference agx-web, an older compose wouldn't define it
+            web_cmd.merge_blocks(doc, web_cmd.current_blocks(current))
             compose.write_compose_atomically(cfg, doc)
     finally:
         mp.exec_in_vm(cfg.vm.name, "rm", "-f", vm_archive, check=False)

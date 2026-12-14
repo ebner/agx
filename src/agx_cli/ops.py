@@ -211,6 +211,7 @@ def doctor(
         _check_arm64_emulation(cfg, report)
         _check_firecrawl_running(cfg, report)
         _check_honcho(cfg, report, target)
+        _check_web(cfg, report)
         _check_inference_health(cfg, report)
         _check_tailscale(cfg, report)
         _check_access_views(cfg, report)
@@ -1882,6 +1883,18 @@ def _check_honcho(cfg: AgentsConfig, report: DoctorReport, target: str | None = 
         rows = memory_honcho.doctor_rows(cfg, target)
     except Exception as err:  # warn-only: never abort doctor (or an upgrade's gate)
         rows = [("honcho_memory", "warn", f"could not check the agents' Honcho wiring ({err})")]
+    for name, status, detail in rows:
+        report.add(name, status, detail)
+
+
+def _check_web(cfg: AgentsConfig, report: DoctorReport) -> None:
+    """HTTPS proxy for agent web UIs (opt-in; see web_cmd.doctor_rows). Warn-only."""
+    from agx_cli import web_cmd
+
+    try:
+        rows = web_cmd.doctor_rows(cfg)
+    except Exception as err:  # warn-only: never abort doctor (or an upgrade's gate)
+        rows = [("web_proxy", "warn", f"could not check agx web ({err})")]
     for name, status, detail in rows:
         report.add(name, status, detail)
 

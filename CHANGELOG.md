@@ -6,6 +6,14 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 
 ## [Unreleased]
 
+### Added
+- `agx web`: HTTPS for agent web UIs under your own domain, tailnet only. Each exposed agent gets `https://<agent>.<web.domain>` on port 443 of the VM's tailnet address, with one wildcard certificate from Let's Encrypt (DNS-01 at Cloudflare, obtained and renewed daily by the official lego image; the token never reaches the proxy or an agent). A hardened stock Caddy in the VM serves exactly the exposed names; `tailscale serve --tcp=443` passes TLS through to it. Commands: `set-domain`, `set-token`, `up`, `expose`, `unexpose`, `mobile`, `renew`, `status`, `logs`, `down`, `destroy`. `expose` sets up the Hermes Webapp itself (`webapp.*`, `public_url`, `dashboard.trusted_proxies` = the proxy, so cookies are `Secure`) and routes an agent only after it proved from inside the agent that the UI refuses anonymous requests; it refuses while the UI port is also published elsewhere. OpenClaw gateways are checked (token auth, trusted proxy, allowed origin) and agx prints the `openclaw config set` commands until they qualify. `agx web mobile` installs Hermes' mobile-app connector on request, pinned to the image's catalog. libvirt with the data dir on the host only. See https://ebner.github.io/agx/how-to/https/
+- `agx doctor`: `web_proxy`, `web_cert` (expiry, last renewal, cron entry), `web_dns`, `web_serve` and `<agent>.web_url`, warnings only.
+
+### Changed
+- `agx remove` unexposes an agent from `agx web` first; `agx rename` refuses while it is exposed; `agx rollback` keeps today's web proxy in a restored compose; VM snapshot restores are refused when they would bring back an exposure withdrawn since; `agx tailscale down` refuses while `agx web` is up; `vm migrate-data` refuses while it is set up.
+
+
 ## [0.5.0] - 2026-12-12
 
 ### Added

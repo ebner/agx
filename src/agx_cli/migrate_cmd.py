@@ -399,7 +399,11 @@ def migrate_data(
 
 
 def _refuse_with_honcho(cfg: AgentsConfig) -> None:
-    from agx_cli import honcho_cmd
+    from agx_cli import honcho_cmd, web_cmd
+
+    web_cmd.refuse_if_installed(
+        cfg, "moving the data dir into the VM (agx web supports the host data dir only)"
+    )
 
     if honcho_cmd.is_installed(cfg):
         raise UserError(

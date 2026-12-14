@@ -118,6 +118,11 @@ LLAMACPP_IMAGE_BASE: Final = "ghcr.io/ggml-org/llama.cpp"
 # digest, the database runs pgvector. Both digest-pinned on first up.
 HONCHO_IMAGE_BASE: Final = "ghcr.io/plastic-labs/honcho"
 PGVECTOR_IMAGE_BASE: Final = "pgvector/pgvector"
+# HTTPS for agent web UIs (``agx web``): the proxy runs the official Caddy
+# image, certificates come from the official lego image (run by agx, never
+# a compose service). Both digest-pinned on first ``agx web up``.
+CADDY_IMAGE_BASE: Final = "caddy"
+LEGO_IMAGE_BASE: Final = "goacme/lego"
 ALLOWED_IMAGE_BASES: Final = frozenset(
     {
         HERMES_IMAGE_BASE,
@@ -132,6 +137,8 @@ ALLOWED_IMAGE_BASES: Final = frozenset(
         LLAMACPP_IMAGE_BASE,
         HONCHO_IMAGE_BASE,
         PGVECTOR_IMAGE_BASE,
+        CADDY_IMAGE_BASE,
+        LEGO_IMAGE_BASE,
     }
 )
 
@@ -252,6 +259,49 @@ def write_override_atomically(cfg: AgentsConfig, doc: Any) -> None:
         await_vm_view(cfg, target)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def write_override_validated(cfg: AgentsConfig, doc: Any) -> None:
+    """:func:`write_override_atomically`, but only after the candidate
+    override validates together with the current main compose (the plain
+    writer publishes first; a broken override would strand every later
+    compose command). Then :func:`require_vm_view`: callers use this for
+    security-relevant changes (network membership of exposed agents)."""
+    if not cfg.vm_runtime.is_populated():
+        raise UserError("vm_runtime fields are not populated; run `agx vm init` first")
+    tmp = host_staging_dir(cfg) / f"override-check-{os.getpid()}-{uuid.uuid4().hex[:8]}.yml"
+    vm_stage = f"{cfg.paths.vm_agents_root}/.staging/{tmp.name}"
+    try:
+        tmp.write_text(dump_compose(doc), encoding="utf-8")
+        if cfg.paths.data_dir_in_vm or cfg.vm.backend == "bare_metal":
+            mp.transfer_to_vm(tmp, cfg.vm.name, vm_stage)
+        else:
+            require_vm_view(cfg, tmp)
+        root = cfg.paths.vm_agents_root
+        result = mp.exec_in_vm(
+            cfg.vm.name,
+            "docker",
+            "compose",
+            "--project-directory",
+            str(root),
+            "-f",
+            f"{root}/docker-compose.yml",
+            "-f",
+            vm_stage,
+            "--env-file",
+            f"{root}/.env",
+            "config",
+            "-q",
+            check=False,
+        )
+        if result.returncode != 0:
+            raise UserError(f"override change doesn't validate: {result.stderr.strip()}")
+    finally:
+        tmp.unlink(missing_ok=True)
+        if cfg.paths.data_dir_in_vm:
+            mp.exec_in_vm(cfg.vm.name, "rm", "-f", vm_stage, check=False)
+    write_override_atomically(cfg, doc)
+    require_vm_view(cfg, override_path(cfg))
 
 
 def rename_override_service(cfg: AgentsConfig, old_svc: str, new_svc: str) -> bool:
@@ -1295,6 +1345,130 @@ def honcho_override_conflicts(override_doc: Any) -> list[str]:
     networks = (override_doc or {}).get("networks") or {}
     if HONCHO_NETWORK in networks:
         found.append(f"networks.{HONCHO_NETWORK}")
+    return found
+
+
+# ---------- agx web (HTTPS proxy for agent web UIs) ----------
+
+WEB_PROXY_SERVICE: Final = "agx-web-proxy"
+# Internal network between the proxy and exposed agents: ``internal: true``
+# so it has no gateway — joining it doesn't move an agent's default route
+# (a normal second network did, live 2026-12-14) and nobody uses it for
+# egress. The proxy publishes its port through the small non-internal edge
+# network (port publishing needs one).
+WEB_NETWORK: Final = "agx-web"
+WEB_EDGE_NETWORK: Final = "agx-web-edge"
+WEB_PROXY_PORT: Final = 8443  # inside the proxy container
+
+
+def validate_web_pin(role: str, ref: str) -> str:
+    """``ref`` must be a digest pin of the image the role requires
+    (``caddy`` = the proxy, ``lego`` = the ACME client). Returns the ref."""
+    want = {"caddy": CADDY_IMAGE_BASE, "lego": LEGO_IMAGE_BASE}.get(role)
+    if want is None:
+        raise UserError(f"unknown web image role {role!r}")
+    m = _SHA256_REF.match(ref)
+    if not m or m.group("repo") != want:
+        raise UserError(f"web {role} image must be {want}@sha256:<digest>, got {ref!r}")
+    validate_image_ref(ref)
+    return ref
+
+
+def web_proxy_fragment(*, image: str, tls_port: int, proxy_ip: str) -> dict[str, Any]:
+    """Compose block for the proxy. Paths are relative to the project dir.
+
+    Hardened: no capabilities, no privilege gain, read-only root with tmpfs
+    for Caddy's own data. It runs as root inside the user namespace (root
+    there is the unprivileged rootless-Docker user; needed to read the 0600
+    key on the share). The admin API stays on localhost of its own network
+    namespace (reload via ``docker exec``), unreachable from other containers.
+    Config and certificates are mounted as DIRECTORIES: a single-file bind
+    keeps the old inode after an atomic rename."""
+    validate_web_pin("caddy", image)
+    return {
+        "image": image,
+        "container_name": WEB_PROXY_SERVICE,
+        "restart": "unless-stopped",
+        "command": ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"],
+        "ports": [f"127.0.0.1:{tls_port}:{WEB_PROXY_PORT}"],
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        "read_only": True,
+        "tmpfs": ["/data", "/config", "/tmp"],
+        "volumes": ["./.web/caddy:/etc/caddy:ro", "./.web/certs:/certs:ro"],
+        "networks": {WEB_EDGE_NETWORK: {}, WEB_NETWORK: {"ipv4_address": proxy_ip}},
+        "mem_limit": "256m",
+        "pids_limit": 256,
+    }
+
+
+def web_networks(*, subnet: str, ip_range: str) -> dict[str, Any]:
+    return {
+        WEB_NETWORK: {
+            "internal": True,
+            "ipam": {"config": [{"subnet": subnet, "ip_range": ip_range}]},
+        },
+        WEB_EDGE_NETWORK: {},
+    }
+
+
+def set_web_blocks(doc: Any, proxy: Mapping[str, Any], networks: Mapping[str, Any]) -> None:
+    """Write the proxy service + its two networks into ``doc``. Refuses a
+    foreign block under agx's names (Honcho pattern)."""
+    services = doc.setdefault("services", {})
+    existing = services.get(WEB_PROXY_SERVICE)
+    if existing is not None and str(existing.get("container_name", "")) != WEB_PROXY_SERVICE:
+        raise UserError(
+            f"compose already has a service {WEB_PROXY_SERVICE!r} that agx didn't write"
+        )
+    services[WEB_PROXY_SERVICE] = dict(proxy)
+    nets = doc.get("networks")
+    if nets is None:
+        doc["networks"] = {}
+        nets = doc["networks"]
+    for name, body in networks.items():
+        current = nets.get(name)
+        if current is not None and dict(current) != dict(body) and name == WEB_EDGE_NETWORK:
+            raise UserError(f"compose already has a network {name!r} that agx didn't write")
+        nets[name] = dict(body)
+
+
+def remove_web_blocks(doc: Any) -> None:
+    services = doc.get("services") or {}
+    services.pop(WEB_PROXY_SERVICE, None)
+    nets = doc.get("networks")
+    if nets is not None:
+        nets.pop(WEB_NETWORK, None)
+        nets.pop(WEB_EDGE_NETWORK, None)
+        if not nets:
+            del doc["networks"]
+
+
+def web_override_conflicts(override_doc: Any, managed: Mapping[str, list[str]]) -> list[str]:
+    """Override entries that reach into the web proxy/networks and that agx
+    didn't write. ``managed`` maps service name → the networks list agx wrote
+    for it (the expose manifests)."""
+    found: list[str] = []
+    services = (override_doc or {}).get("services") or {}
+    for name, block in services.items():
+        if not isinstance(block, Mapping):
+            continue
+        if name == WEB_PROXY_SERVICE:
+            found.append(f"services.{name}")
+            continue
+        refs, nets = _service_refs(block)
+        if WEB_PROXY_SERVICE in refs:
+            found.append(f"services.{name}: references {WEB_PROXY_SERVICE}")
+        value = block.get("networks")
+        ours = managed.get(name)
+        # agx's entry is exactly the plain list it wrote; a mapping is the user's
+        exact = isinstance(value, list) and ours is not None and [str(v) for v in value] == ours
+        if (WEB_NETWORK in nets or WEB_EDGE_NETWORK in nets) and not exact:
+            found.append(f"services.{name}: joins the web networks")
+    networks = (override_doc or {}).get("networks") or {}
+    for net in (WEB_NETWORK, WEB_EDGE_NETWORK):
+        if net in networks:
+            found.append(f"networks.{net}")
     return found
 
 

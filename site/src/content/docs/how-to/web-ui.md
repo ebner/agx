@@ -46,4 +46,7 @@ agx exec coder -- hermes gateway migrate --backends --dry-run   # "No running or
 
 The published port and the `HERMES_DASHBOARD_BASIC_AUTH_*` secrets stay as they are: the Webapp signs in with the same providers, and agx's per-agent secrets reach the whole container, so nothing needs copying into `/opt/data/.env`. A dashboard reached through a proxy at its own `https://` address needs that address in `webapp.public_url` (Hermes' Docker docs list where to find it). Browsers sign in once more after the move. To go back: `agx exec coder -- hermes config set webapp.enabled false`, then `agx secret set coder HERMES_DASHBOARD 1`. Upstream's `--restore` only undoes moves its own `--apply` made.
 
-To reach it from other devices, see [Remote access with Tailscale](/agx/setups/remote-tailscale/).
+To reach it from other devices, see [Remote access with Tailscale](/agx/setups/remote-tailscale/). For an
+`https://` address on port 443 (browser notifications, install as an app, the mobile app), use
+[HTTPS for agent web UIs](/agx/how-to/https/) instead of publishing the port: `agx web expose` refuses while the port
+is also published outside the VM's loopback.

@@ -665,6 +665,7 @@ def list_agents(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> list[dict
 
 REMOVE_PHASES = [
     "mounts_torn_down",
+    "web_unexposed",
     "container_stopped",
     "compose_updated",
     "memory_released",
@@ -843,6 +844,13 @@ def remove(
 
                 mounts_cmd.remove_all_for_agent(cfg, name)
                 journal.advance(phase)
+            elif phase == "web_unexposed":
+                # route + override network entry first: compose rejects an
+                # override block for a service that is gone (rule 10)
+                from agx_cli import web_cmd
+
+                web_cmd.unexpose_for_remove(cfg, name)
+                journal.advance(phase)
             elif phase == "container_stopped":
                 if _service_in_compose(cfg, svc):
                     # `compose stop` + `compose rm -fs <svc>` is service-scoped;
@@ -937,6 +945,9 @@ def rename(
     _refuse_rename_with_openviking_sidecar(cfg, old_name)
     _refuse_pending_memory(cfg, old_name, "rename")
     _refuse_rename_with_mounts(cfg, old_name)
+    from agx_cli import web_cmd
+
+    web_cmd.refuse_if_exposed(cfg, old_name, "rename")
 
     if not yes and not ui.confirm(
         f"rename will force-recreate {old_name!r}'s container as {new_name!r} "
