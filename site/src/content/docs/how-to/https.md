@@ -1,6 +1,6 @@
 ---
 title: "HTTPS for agent web UIs"
-description: "Serve each agent's web UI at https://<agent>.agents.example.com on your tailnet, with a Let's Encrypt wildcard certificate from Cloudflare DNS."
+description: "Serve each agent's web UI at https://<agent>.agents.example.com on your tailnet, with a Let's Encrypt wildcard certificate via Cloudflare or Hetzner DNS."
 sidebar:
   order: 5
 ---
@@ -14,16 +14,21 @@ What you need:
 
 - the libvirt backend with the data dir on the host (other setups are refused for now);
 - the VM on your tailnet (`agx tailscale up`);
-- a domain whose DNS is at **Cloudflare**, and an API token for it;
+- a zone at **Cloudflare** or **Hetzner** DNS for the agents' names, and an API token for it;
 - Hermes v0.23.4 or newer (the gateway Webapp), or OpenClaw 2026.10 or newer.
 
 ## Set it up
 
 Pick a parent name for the agents, e.g. `agents.example.com`. Agents become `coder.agents.example.com` and so on.
+agx keeps one record there (`*.agents.example.com`) and answers the certificate's DNS check with the same token, so
+the token needs to edit the zone that holds that name. Choose the provider by how far you want that token to reach.
 
-1. In Cloudflare, create an API token with **Zone → Zone → Read** and **Zone → DNS → Edit**, limited to the one zone
-   (`example.com`). Save it in a file only you can read.
-2. Tell agx about both:
+**Cloudflare** (the zone is your whole domain). Cloudflare tokens are scoped to a zone, and a subdomain can only be a
+zone of its own on Enterprise plans, so this token can edit every record of `example.com`, mail included.
+
+1. Create an API token with **Zone → Zone → Read** and **Zone → DNS → Edit**, limited to the zone (`example.com`).
+   Save it in a file only you can read.
+2. Tell agx:
 
    ```bash
    agx web set-domain agents.example.com
@@ -31,11 +36,49 @@ Pick a parent name for the agents, e.g. `agents.example.com`. Agents become `cod
    agx web up
    ```
 
+**Hetzner** (the domain's DNS at Hetzner). Hetzner Console tokens belong to a *project*, so a zone alone in its own
+project gives a token that reaches nothing else. Hetzner only accepts whole domains as zones (`example.com`, not
+`agents.example.com`). Support for it is new and has been tested against a model of its API, not yet against the live
+service.
+
+1. In the [Hetzner Console](https://console.hetzner.com/), create a project (e.g. "agx DNS") and in it the DNS zone of
+   the domain. Point the domain's name servers at Hetzner's (at your registrar).
+2. In the project: **Security → API tokens → Generate**, with **Read & Write**. Save it in a file only you can read.
+3. Tell agx:
+
+   ```bash
+   agx web set-domain agents.example.com --dns-provider hetzner
+   agx web set-token --file ~/hetzner-token        # checked against the zone, stored 0600 under <data-dir>/.web/
+   agx web up
+   ```
+
+**Keep the domain's records yourself** (the narrowest token). Neither provider can scope a token to a subdomain of a
+domain you use for other things (Cloudflare offers subdomain zones only on Enterprise plans, Hetzner not at all). Instead, keep the agents' two records yourself
+and let agx's token reach only a second, spare domain, where the certificate check is answered. At your main domain's
+DNS, create once:
+
+```text
+*.agents.example.com             A      <the VM's tailnet IPv4>         (DNS only, not proxied)
+_acme-challenge.agents.example.com  CNAME  _acme-challenge.spare-example.net
+```
+
+Nothing needs creating in the spare domain: lego follows the CNAME and writes its temporary TXT record there. The
+token (Cloudflare or Hetzner, as above) only needs the spare domain's zone:
+
+```bash
+agx web set-domain agents.example.com --acme-alias _acme-challenge.spare-example.net
+agx web set-token --file ~/spare-domain-token   # checked against the spare domain's zone
+agx web up                                      # checks both records, and names them if they're missing
+```
+
+agx then never writes your main domain's DNS. The VM's tailnet address changes after `agx vm rebuild` or a new
+Tailscale login; `agx doctor` (`web_dns`) then tells you the new address for the A record.
+
 `agx web up` does, in order (re-running it resumes where it stopped):
 
 - pins the official `caddy` and `goacme/lego` images by digest;
-- creates the DNS record `*.agents.example.com A <the VM's tailnet IPv4>` (DNS-only);
-- asks Let's Encrypt for the wildcard certificate (lego, DNS-01 through Cloudflare);
+- creates the DNS record `*.agents.example.com A <the VM's tailnet IPv4>` (DNS-only), or with `--acme-alias` checks your two records;
+- asks Let's Encrypt for the wildcard certificate (lego, DNS-01 through the provider);
 - starts the proxy (`agx-web-proxy`, published on the VM's loopback only);
 - makes the VM's tailnet port 443 forward to it (`tailscale serve --tcp=443`, TLS passed through);
 - installs a daily renewal entry in your crontab.
@@ -93,9 +136,10 @@ agx turns off Hermes' automatic plugin installs, so this connector is never inst
   `*.agents.example.com`, not your agents' names.
 - **Public DNS** answers `*.agents.example.com` with the VM's tailnet address (a 100.x address that only works inside
   your tailnet).
-- **The Cloudflare token** can edit every record in its zone (mail, website). It lives in `<data-dir>/.web/secrets.json`
-  (0600) and is handed only to the short-lived lego container, never to the proxy or an agent. For a narrower token, put
-  the agents under a zone of their own, or delegate `_acme-challenge.agents.example.com` to one with a CNAME.
+- **The DNS token** can edit every record in its zone: that is the whole domain (mail, website), unless you keep the
+  agents' records yourself with `--acme-alias` (above), where it is only the spare domain. It lives in `<data-dir>/.web/secrets.json` (0600) and is handed only
+  to the short-lived lego container, never to the proxy or an agent. agx marks the one record it owns (a comment at
+  Cloudflare, a label at Hetzner) and never changes or deletes a record without that mark.
 
 ## Renewal
 

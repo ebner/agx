@@ -5,9 +5,10 @@
                └─ agx-web-proxy (stock Caddy) on VM loopback, wildcard cert read-only
                     └─ network agx-web (internal, fixed proxy IP) ─ hermes-/openclaw-<agent>
 
-Certificates: one wildcard ``*.<domain>`` from an ACME CA via DNS-01 at
-Cloudflare, obtained and renewed by the official lego image that agx runs
-(``agx web renew``, daily from an agx-managed cron entry). The Cloudflare
+Certificates: one wildcard ``*.<domain>`` from an ACME CA via DNS-01 at the
+DNS provider (``web.dns_provider``: Cloudflare or Hetzner, see ``dnsapi``),
+obtained and renewed by the official lego image that agx runs
+(``agx web renew``, daily from an agx-managed cron entry). The provider's
 token lives in ``.web/secrets.json`` (0600) and, during a lego run only, in a
 dotenv file next to it; never in the proxy, never in an agent.
 
@@ -33,9 +34,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Final
 
-from agx_cli import compose, compose_runner, mp, secretfile, ui, web_render
+from agx_cli import compose, compose_runner, dnsapi, mp, secretfile, ui, web_render
 from agx_cli import config as cfg_mod
-from agx_cli.cloudflare import Cloudflare, delete_record, ensure_record, shadowing_records
 from agx_cli.config import AgentsConfig
 from agx_cli.errors import CliError, RuntimeFailure, UserError
 from agx_cli.journal import Journal
@@ -201,16 +201,26 @@ def _require_domain(cfg: AgentsConfig) -> str:
     return cfg.web.domain
 
 
+def _provider(cfg: AgentsConfig) -> str:
+    """The DNS provider in use: the one recorded at `up` (records and the
+    certificate live there), else web.dns_provider."""
+    return str(read_state(cfg).get("dns_provider") or cfg.web.dns_provider)
+
+
 def _token(cfg: AgentsConfig) -> str:
+    provider = _provider(cfg)
     data = secretfile.read_private_json(_secrets_path(cfg)) or {}
-    token = str(data.get("cloudflare_token") or "")
+    token = str(data.get(f"{provider}_token") or "")
     if not token:
-        raise UserError("no Cloudflare API token; run `agx web set-token --file <path>`")
+        raise UserError(
+            f"no {provider} API token; run `agx web set-token --file <path>` "
+            f"({dnsapi.token_hint(provider)})"
+        )
     return token
 
 
-def _cloudflare(cfg: AgentsConfig) -> Cloudflare:
-    return Cloudflare(_token(cfg))
+def _dns(cfg: AgentsConfig) -> dnsapi.Dns:
+    return dnsapi.provider(_provider(cfg), _token(cfg))
 
 
 # ---------------------------------------------------------------- VM helpers
@@ -301,10 +311,68 @@ def _dns_name(domain: str) -> str:
     return f"*.{domain}"
 
 
+def _acme_alias(cfg: AgentsConfig) -> str:
+    """The CNAME target of ``_acme-challenge.<domain>`` when the user keeps
+    the domain's records themselves (recorded at `up`), else ""."""
+    state = read_state(cfg)
+    if "acme_alias" in state:
+        return str(state["acme_alias"] or "")
+    return cfg.web.acme_alias
+
+
+def _token_zone_name(cfg: AgentsConfig) -> str:
+    """The name the token's zone must contain: the challenge alias when the
+    domain's records are the user's, else the domain."""
+    return _acme_alias(cfg) or _require_domain(cfg)
+
+
+def _dig(cfg: AgentsConfig, rtype: str, name: str) -> list[str]:
+    """Answers for ``name`` from the VM's resolver (the view lego and the
+    tailnet clients' resolvers share), lowercased, without trailing dots."""
+    res = _vm(cfg, "dig", "+short", rtype, name)
+    return [ln.strip().rstrip(".").lower() for ln in (res.stdout or "").splitlines() if ln.strip()]
+
+
+def manual_records(domain: str, ip: str, alias: str) -> list[str]:
+    """The two records the user keeps at the domain's DNS in alias mode."""
+    return [
+        f"*.{domain}  A  {ip}  (DNS only, not proxied)",
+        f"_acme-challenge.{domain}  CNAME  {alias}  (DNS only)",
+    ]
+
+
+def _check_manual_records(cfg: AgentsConfig, domain: str, ip: str, alias: str) -> None:
+    probe = f"agx-probe-{uuid.uuid4().hex[:8]}.{domain}"  # fresh: no cached negative answer
+    a = _dig(cfg, "A", probe)
+    cname = _dig(cfg, "CNAME", f"_acme-challenge.{domain}")
+    problems = []
+    if ip not in a:
+        problems.append(f"*.{domain} resolves to {', '.join(a) or 'nothing'}, not {ip}")
+    if cname != [alias.rstrip(".").lower()]:
+        problems.append(
+            f"_acme-challenge.{domain} is {'a CNAME to ' + ', '.join(cname) if cname else 'no CNAME'}"
+        )
+    if problems:
+        raise UserError(
+            f"the records for {domain} aren't in place ({'; '.join(problems)}). "
+            "Create them at your DNS provider:\n  "
+            + "\n  ".join(manual_records(domain, ip, alias))
+            + "\n(if you just created them, give DNS caches a few minutes)"
+        )
+
+
 def _sync_dns(cfg: AgentsConfig, state: dict[str, Any]) -> None:
     domain = _require_domain(cfg)
-    cf = _cloudflare(cfg)
-    zone = state.get("zone_id") or cf.zone_id(domain)
+    alias = _acme_alias(cfg)
+    if alias:
+        ip = _tailnet_ipv4(cfg)
+        _check_manual_records(cfg, domain, ip, alias)
+        state["dns"] = {"name": _dns_name(domain), "content": ip, "manual": True}
+        write_state(cfg, state)
+        ui.progress(f"web: DNS *.{domain} → {ip} and the challenge CNAME → {alias} are in place")
+        return
+    dns = _dns(cfg)
+    zone = state.get("zone_id") or dns.zone_id(domain)
     ip = _tailnet_ipv4(cfg)
     # intent first: a lost create response is adopted by its marker later
     state["zone_id"] = zone
@@ -315,7 +383,7 @@ def _sync_dns(cfg: AgentsConfig, state: dict[str, Any]) -> None:
         "pending": True,
     }
     write_state(cfg, state)
-    rec = ensure_record(cf, zone, name=_dns_name(domain), content=ip, marker=_marker(state))
+    rec = dns.ensure_record(zone, name=_dns_name(domain), content=ip, marker=_marker(state))
     state["dns"] = {
         "name": _dns_name(domain),
         "content": ip,
@@ -339,16 +407,12 @@ def _run_lego(
     cfg: AgentsConfig, state: dict[str, Any], *, random_sleep: bool, force: bool = False
 ) -> mp.MpResult:
     domain = _require_domain(cfg)
-    token = _token(cfg)
+    dns = _dns(cfg)
     lego, env_dir, vm_lego, vm_env = _lego_paths(cfg)
     lego.mkdir(parents=True, exist_ok=True)
     secretfile.ensure_private_dir(env_dir)
     env_file = env_dir / "lego.env"
-    # one token with Zone:Read + DNS:Edit serves both of lego's variables
-    secretfile.write_private(
-        env_file,
-        secretfile.render_env({"CF_DNS_API_TOKEN": token, "CF_ZONE_API_TOKEN": token}).encode(),
-    )
+    secretfile.write_private(env_file, secretfile.render_env(dns.lego_env()).encode())
     try:
         compose.require_vm_view(cfg, env_file)
         argv = web_render.lego_argv(
@@ -358,6 +422,7 @@ def _run_lego(
             domain=domain,
             server=cfg.web.acme_server,
             renew_days=cfg.web.renew_days,
+            dns=dns.lego_code,
             email=cfg.web.acme_email,
             random_sleep=random_sleep,
             force=force,
@@ -449,7 +514,9 @@ def _obtain_cert(
         err = "\n".join(lines[-5:])
         state["last_renew"] = {"at": _now(), "ok": False, "error": ui.redact_secrets(err)[:600]}
         write_state(cfg, state)
-        raise RuntimeFailure(f"lego (ACME DNS-01 via Cloudflare) failed:\n{ui.redact_secrets(err)}")
+        raise RuntimeFailure(
+            f"lego (ACME DNS-01 via {_provider(cfg)}) failed:\n{ui.redact_secrets(err)}"
+        )
     changed = _install_cert(cfg, state)
     state["last_renew"] = {"at": _now(), "ok": True, "error": None}
     write_state(cfg, state)
@@ -594,36 +661,83 @@ def _served_serial(cfg: AgentsConfig, host: str) -> str | None:
 
 
 def set_token(*, token_file: Path, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> None:
-    """Store the Cloudflare API token (Zone:Read + DNS:Edit on one zone)."""
+    """Store the DNS provider's API token (Cloudflare: Zone:Read + DNS:Edit
+    on one zone; Hetzner: read & write in the project holding the zone)."""
     cfg = cfg_mod.load(config_path)
+    provider = cfg.web.dns_provider
+    recorded = read_state(cfg).get("dns_provider")
+    if recorded and recorded != provider:
+        raise UserError(
+            f"agx web is set up with {recorded}, web.dns_provider is now {provider}; "
+            "set it back, or `agx web destroy` first"
+        )
     try:
         token = token_file.read_text(encoding="utf-8").strip()
     except OSError as e:
         raise UserError(f"can't read {token_file}: {e.strerror}") from e
     if not token or any(c.isspace() for c in token):
         raise UserError(f"{token_file} must contain just the token")
-    secretfile.check_value("cloudflare token", token)
+    secretfile.check_value(f"{provider} token", token)
+    dns = dnsapi.provider(provider, token)
     if cfg.web.domain:
-        Cloudflare(token).zone_id(cfg.web.domain)  # proves Zone:Read before storing
+        dns.zone_id(_token_zone_name(cfg))  # proves the token sees the zone before storing
     with compose.acquire_lock(cfg.paths.host_data_dir):
         secretfile.ensure_private_dir(web_dir(cfg))
-        secretfile.write_private_json(_secrets_path(cfg), {"cloudflare_token": token})
+        data = secretfile.read_private_json(_secrets_path(cfg)) or {}
+        secretfile.write_private_json(_secrets_path(cfg), {**data, f"{provider}_token": token})
     ui.emit(
-        {"stored": True},
-        human="web: Cloudflare token stored (0600); it is only ever handed to lego",
+        {"stored": True, "dns_provider": provider},
+        human=f"web: {dns.name} token stored (0600); it is only ever handed to lego",
     )
 
 
-def set_domain(domain: str, *, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> None:
+def set_domain(
+    domain: str,
+    *,
+    dns_provider: str | None = None,
+    acme_alias: str | None = None,
+    config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH,
+) -> None:
     cfg = cfg_mod.load(config_path)
     with compose.acquire_lock(cfg.paths.host_data_dir):
-        if is_installed(cfg) and read_state(cfg).get("domain") not in (None, domain):
+        state = read_state(cfg)
+        if is_installed(cfg) and state.get("domain") not in (None, domain):
             raise UserError("web is set up for another domain; `agx web destroy` first")
-        cfg.web = cfg_mod.WebConfig.model_validate({**cfg.web.model_dump(), "domain": domain})
+        provider = dns_provider or cfg.web.dns_provider
+        if is_installed(cfg) and state.get("dns_provider") not in (None, provider):
+            raise UserError(f"web is set up with {state['dns_provider']}; `agx web destroy` first")
+        alias = cfg.web.acme_alias if acme_alias is None else acme_alias
+        if is_installed(cfg) and "acme_alias" in state and state["acme_alias"] != alias:
+            raise UserError("web is set up with another acme alias; `agx web destroy` first")
+        cfg.web = cfg_mod.WebConfig.model_validate(
+            {
+                **cfg.web.model_dump(),
+                "domain": domain,
+                "dns_provider": provider,
+                "acme_alias": alias,
+            }
+        )
         cfg_mod.save(cfg, config_path)
     ui.emit(
-        {"domain": cfg.web.domain},
-        human=f"web.domain = {cfg.web.domain}; agents become <agent>.{cfg.web.domain}",
+        {
+            "domain": cfg.web.domain,
+            "dns_provider": cfg.web.dns_provider,
+            "acme_alias": cfg.web.acme_alias,
+        },
+        human=(
+            f"web.domain = {cfg.web.domain} (DNS at {cfg.web.dns_provider}); "
+            f"agents become <agent>.{cfg.web.domain}. Next: `agx web set-token --file <path>` "
+            f"with {dnsapi.token_hint(cfg.web.dns_provider, cfg.web.acme_alias or cfg.web.domain)}"
+            + (
+                f". Your records at {cfg.web.domain}'s DNS "
+                "(agx only checks them): "
+                + "; ".join(
+                    manual_records(cfg.web.domain, "<the VM's tailnet IPv4>", cfg.web.acme_alias)
+                )
+                if cfg.web.acme_alias
+                else ""
+            )
+        ),
     )
 
 
@@ -647,6 +761,8 @@ def up_locked(cfg: AgentsConfig, *, lock_held: bool, upgrade: bool = False) -> d
         if journal is None:
             journal = Journal.begin(cfg.paths.host_data_dir, UP_OP, cfg.vm.name, UP_PHASES)
         state.setdefault("deployment", uuid.uuid4().hex[:12])
+        state.setdefault("dns_provider", cfg.web.dns_provider)
+        state.setdefault("acme_alias", cfg.web.acme_alias)
         state.setdefault("agents", {})
         state["domain"] = domain
         state["subnet"] = state.get("subnet") or cfg.web.subnet
@@ -660,7 +776,7 @@ def up_locked(cfg: AgentsConfig, *, lock_held: bool, upgrade: bool = False) -> d
         if not journal.is_phase_done("cert"):
             if not (web_dir(cfg) / "certs" / "wildcard.crt").is_file() or _cert_due(cfg, state):
                 ui.progress(
-                    f"web: obtaining the certificate for *.{domain} (ACME DNS-01 via Cloudflare)..."
+                    f"web: obtaining the certificate for *.{domain} (ACME DNS-01 via {state['dns_provider']})..."
                 )
                 _obtain_cert(cfg, state, random_sleep=False)
             journal.advance("cert")
@@ -707,6 +823,16 @@ def up_locked(cfg: AgentsConfig, *, lock_held: bool, upgrade: bool = False) -> d
 
 
 def _preflight(cfg: AgentsConfig, state: dict[str, Any]) -> None:
+    if state.get("dns_provider") and state["dns_provider"] != cfg.web.dns_provider:
+        raise UserError(
+            f"web.dns_provider changed from {state['dns_provider']} to {cfg.web.dns_provider}; "
+            "the record and certificate live at the old one. Set it back, or `agx web destroy` first."
+        )
+    if "acme_alias" in state and state["acme_alias"] != cfg.web.acme_alias:
+        raise UserError(
+            f"web.acme_alias changed from {state['acme_alias'] or '(none)'} to "
+            f"{cfg.web.acme_alias or '(none)'}; `agx web destroy` first"
+        )
     _token(cfg)
     _tailnet_ipv4(cfg)
     if state.get("subnet") and state["subnet"] != cfg.web.subnet:
@@ -718,7 +844,7 @@ def _preflight(cfg: AgentsConfig, state: dict[str, Any]) -> None:
     if socket_holders:
         raise UserError(
             "refusing to run the web stack while an agent can reach the Docker daemon "
-            f"({', '.join(socket_holders)}): it could read the certificate key and the Cloudflare token. "
+            f"({', '.join(socket_holders)}): it could read the certificate key and the DNS token. "
             "`agx reseat` the agent (agx no longer mounts the socket) and remove any socket mount "
             "from docker-compose.override.yml."
         )
@@ -902,7 +1028,8 @@ def renew(
             raise UserError("agx web isn't set up; run `agx web up` first")
         ip = _tailnet_ipv4(cfg)
         dns = state.get("dns") or {}
-        if dns.get("pending") or dns.get("content") != ip:  # a failed update is retried
+        # a failed update is retried; the user's own records are reported by doctor
+        if not dns.get("manual") and (dns.get("pending") or dns.get("content") != ip):
             _sync_dns(cfg, state)
         changed = _obtain_cert(cfg, state, random_sleep=cron, force=force)
         # also retries a reload that a past renewal didn't get through
@@ -993,8 +1120,8 @@ def destroy(*, purge: bool = False, config_path: Path = cfg_mod.DEFAULT_CONFIG_P
             dns = state.get("dns") or {}
             if dns.get("marker") and state.get("zone_id"):
                 try:
-                    delete_record(
-                        _cloudflare(cfg), state["zone_id"], name=dns["name"], marker=dns["marker"]
+                    _dns(cfg).delete_record(
+                        state["zone_id"], name=dns["name"], marker=dns["marker"]
                     )
                 except (RuntimeFailure, UserError) as e:
                     raise RuntimeFailure(
@@ -1392,10 +1519,16 @@ def _expose_locked(cfg: AgentsConfig, name: str) -> dict[str, Any]:
             raise UserError(
                 f"{svc}'s compose block has its own networking; `agx reseat {name}` first"
             )
-        shadow = shadowing_records(_cloudflare(cfg), state["zone_id"], host=host)
+        shadow: list[Any]
+        if state.get("acme_alias"):
+            answers = _dig(cfg, "A", host)
+            shadow = [] if not answers or _tailnet_ipv4(cfg) in answers else answers
+        else:
+            shadow = _dns(cfg).shadowing_records(state["zone_id"], host=host)
         if shadow:
             raise UserError(
-                f"Cloudflare has a record for {host} that overrides the wildcard; remove it to expose {name}"
+                f"{_provider(cfg)} DNS has a record for {host} that overrides the wildcard; "
+                f"remove it to expose {name}"
             )
         if agent_type == "openclaw":
             problems = openclaw_problems(cfg, svc, host, proxy)
@@ -1865,7 +1998,19 @@ def doctor_rows(cfg: AgentsConfig) -> list[tuple[str, str, str]]:
             ip = _tailnet_ipv4(cfg)
             dns = state.get("dns") or {}
             dns_ip = dns.get("content")
-            if dns.get("pending"):
+            if dns.get("manual"):
+                seen = _dig(cfg, "A", f"agx-probe-{uuid.uuid4().hex[:8]}.{state['domain']}")
+                rows.append(
+                    (
+                        "web_dns",
+                        "ok" if ip in seen else "warn",
+                        f"*.{state['domain']} → {ip} (your record)"
+                        if ip in seen
+                        else f"*.{state['domain']} resolves to {', '.join(seen) or 'nothing'}; "
+                        f"the VM is {ip} now: update that A record at your DNS provider",
+                    )
+                )
+            elif dns.get("pending"):
                 rows.append(
                     (
                         "web_dns",

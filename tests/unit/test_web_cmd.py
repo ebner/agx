@@ -250,6 +250,16 @@ def test_publications_outside_loopback_are_found(
 # ---------------------------------------------------------------- expose / unexpose
 
 
+class NoShadowDns:
+    """A DNS provider with no records for any exact agent hostname."""
+
+    name = "Cloudflare"
+    lego_code = "cloudflare"
+
+    def shadowing_records(self, zone: str, *, host: str) -> list[dict[str, Any]]:
+        return []
+
+
 class Agent:
     """The agent's config.yaml + override file, in memory."""
 
@@ -267,8 +277,7 @@ def agent(cfg: AgentsConfig, monkeypatch: pytest.MonkeyPatch) -> Agent:
     a = Agent()
     monkeypatch.setattr(web_cmd, "_container_running", lambda _c, _s: True)
     monkeypatch.setattr(web_cmd, "_non_loopback_publications", lambda _c, _s, _p: [])
-    monkeypatch.setattr(web_cmd, "_cloudflare", lambda _c: object())
-    monkeypatch.setattr(web_cmd, "shadowing_records", lambda *_a, **_k: [])
+    monkeypatch.setattr(web_cmd, "_dns", lambda _c: NoShadowDns())
     monkeypatch.setattr(hermes_config, "read_doc", lambda _c, _n, profile=None: a.doc)
     monkeypatch.setattr(hermes_config, "write_atomically", lambda _c, _n, doc, profile=None: None)
     monkeypatch.setattr(compose, "read_override_doc", lambda _c: a.override)
@@ -540,7 +549,7 @@ def test_doctor_rows(cfg: AgentsConfig) -> None:
 def test_set_token_stores_it_private(
     cfg: AgentsConfig, config_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("agx_cli.web_cmd.Cloudflare.zone_id", lambda self, d: "z1")
+    monkeypatch.setattr("agx_cli.cloudflare.Cloudflare.zone_id", lambda self, d: "z1")
     f = tmp_path / "tok"
     f.write_text("cf-abcdef0123456789\n", encoding="utf-8")
     web_cmd.set_token(token_file=f, config_path=config_path)
@@ -816,3 +825,158 @@ def test_expose_records_previous_values_before_changing_the_agent(
         web_cmd._expose_locked(cfg, "coder")
     entry = web_cmd.read_state(cfg)["agents"]["coder"]
     assert entry["previous"]["webapp.public_url"] is None  # unexpose can restore from this
+
+
+# ---------------------------------------------------------------- DNS providers
+
+
+def test_set_domain_chooses_hetzner_and_set_token_stores_its_token(
+    cfg: AgentsConfig, config_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(
+        "agx_cli.hetzner_dns.Hetzner.zone", lambda self, d: seen.append(d) or "agents.example.com"
+    )
+    web_cmd.set_domain("agents.example.com", dns_provider="hetzner", config_path=config_path)
+    assert cfg_mod.load(config_path).web.dns_provider == "hetzner"
+    tok = tmp_path / "tok"
+    tok.write_text("hz-abcdef0123456789\n", encoding="utf-8")
+    web_cmd.set_token(token_file=tok, config_path=config_path)
+    assert seen == ["agents.example.com"]  # the token was checked against the zone first
+    data = json.loads(web_cmd._secrets_path(cfg).read_text())
+    assert data["hetzner_token"] == "hz-abcdef0123456789"
+
+
+def test_the_recorded_provider_wins_and_a_switch_is_refused(
+    cfg: AgentsConfig, config_path: Path, tmp_path: Path
+) -> None:
+    _installed(cfg, dns_provider="cloudflare")
+    with pytest.raises(UserError, match="destroy"):
+        web_cmd.set_domain("agents.example.com", dns_provider="hetzner", config_path=config_path)
+    cfg.web.dns_provider = "hetzner"
+    with pytest.raises(UserError, match="dns_provider changed"):
+        web_cmd._preflight(cfg, web_cmd.read_state(cfg))
+    tok = tmp_path / "tok"
+    tok.write_text("hz-abcdef0123456789\n", encoding="utf-8")
+    cfg_mod.save(cfg, config_path)
+    with pytest.raises(UserError, match="set up with cloudflare"):
+        web_cmd.set_token(token_file=tok, config_path=config_path)
+
+
+def test_lego_runs_with_the_providers_code_and_env(
+    cfg: AgentsConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _installed(cfg, dns_provider="hetzner")
+    secretfile.write_private_json(web_cmd._secrets_path(cfg), {"hetzner_token": "hz-x"})
+    seen: dict[str, Any] = {}
+
+    def vm(_c: Any, *argv: str) -> MpResult:
+        env = (web_cmd.web_dir(cfg) / "run" / "lego.env").read_text()
+        seen["argv"], seen["env"] = argv, env
+        return _ok()
+
+    monkeypatch.setattr(web_cmd, "_vm", vm)
+    monkeypatch.setattr(compose, "require_vm_view", lambda _c, _p: None)
+    web_cmd._run_lego(cfg, state, random_sleep=False)
+    argv = list(seen["argv"])
+    assert argv[argv.index("--dns") + 1] == "hetzner"
+    assert "HETZNER_API_TOKEN=hz-x" in seen["env"] and "CF_" not in seen["env"]
+    assert not (web_cmd.web_dir(cfg) / "run" / "lego.env").exists()  # removed after the run
+
+
+# ---------------------------------------------------------------- user-kept records (acme alias)
+
+ALIAS = "_acme-challenge.agents-alias.example.net"
+
+
+def _digs(answers: dict[tuple[str, str], str]) -> Any:
+    def vm(_c: Any, *argv: str) -> MpResult:
+        if argv[:2] != ("dig", "+short"):
+            return _ok()  # the other doctor probes: nothing to report
+        rtype, name = argv[2], argv[3]
+        if name.startswith("agx-probe-"):
+            name = "*." + name.split(".", 1)[1]
+        return _ok(answers.get((rtype, name), ""))
+
+    return vm
+
+
+def test_alias_mode_checks_the_users_records_and_writes_none(
+    cfg: AgentsConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg.web.acme_alias = ALIAS
+    state = _installed(cfg, acme_alias=ALIAS)
+    monkeypatch.setattr(web_cmd, "_tailnet_ipv4", lambda _c: "100.64.0.5")
+    monkeypatch.setattr(web_cmd, "_dns", lambda _c: pytest.fail("no DNS API in alias mode"))
+    monkeypatch.setattr(web_cmd, "_vm", _digs({}))
+    with pytest.raises(UserError) as e:
+        web_cmd._sync_dns(cfg, state)
+    msg = str(e.value)
+    assert "*.agents.example.com  A  100.64.0.5" in msg
+    assert f"_acme-challenge.agents.example.com  CNAME  {ALIAS}" in msg
+
+    monkeypatch.setattr(
+        web_cmd,
+        "_vm",
+        _digs(
+            {
+                ("A", "*.agents.example.com"): "100.64.0.5\n",
+                ("CNAME", "_acme-challenge.agents.example.com"): ALIAS + ".\n",
+            }
+        ),
+    )
+    web_cmd._sync_dns(cfg, state)
+    assert web_cmd.read_state(cfg)["dns"] == {
+        "name": "*.agents.example.com",
+        "content": "100.64.0.5",
+        "manual": True,
+    }
+
+
+def test_alias_mode_token_is_checked_against_the_aliass_zone(
+    cfg: AgentsConfig, config_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(
+        "agx_cli.cloudflare.Cloudflare.zone_id", lambda self, d: seen.append(d) or "z9"
+    )
+    web_cmd.set_domain("agents.example.com", acme_alias=ALIAS, config_path=config_path)
+    tok = tmp_path / "tok"
+    tok.write_text("cf-abcdef0123456789\n", encoding="utf-8")
+    web_cmd.set_token(token_file=tok, config_path=config_path)
+    assert seen == [ALIAS]
+
+
+def test_alias_mode_doctor_names_the_record_to_update(
+    cfg: AgentsConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _installed(
+        cfg,
+        acme_alias=ALIAS,
+        dns={"name": "*.agents.example.com", "content": "100.64.0.5", "manual": True},
+    )
+    monkeypatch.setattr(web_cmd, "_tailnet_ipv4", lambda _c: "100.64.0.9")
+    monkeypatch.setattr(web_cmd, "_vm", _digs({("A", "*.agents.example.com"): "100.64.0.5\n"}))
+    monkeypatch.setattr(web_cmd, "_node_tcp443", lambda _c: None)
+    rows = {r[0]: r for r in web_cmd.doctor_rows(cfg)}
+    assert rows["web_dns"][1] == "warn"
+    assert "update that A record" in rows["web_dns"][2] and "100.64.0.9" in rows["web_dns"][2]
+
+
+def test_alias_mode_renew_never_writes_dns(
+    cfg: AgentsConfig, config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _installed(cfg, acme_alias=ALIAS, dns={"content": "100.64.0.5", "manual": True})
+    monkeypatch.setattr(web_cmd, "_tailnet_ipv4", lambda _c: "100.64.0.9")
+    monkeypatch.setattr(web_cmd, "_sync_dns", lambda *_a: pytest.fail("no DNS sync"))
+    monkeypatch.setattr(web_cmd, "_proxy_running", lambda _c: False)
+    monkeypatch.setattr(web_cmd, "_obtain_cert", lambda _c, _s, random_sleep, force: False)
+    web_cmd.renew(config_path=config_path)
+
+
+def test_acme_alias_must_be_a_dns_name() -> None:
+    assert WebConfig(acme_alias="_ACME-challenge.Example.NET.").acme_alias == (
+        "_acme-challenge.example.net"
+    )
+    with pytest.raises(ValueError, match="acme_alias"):
+        WebConfig(acme_alias="not a name")

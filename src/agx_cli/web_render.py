@@ -110,9 +110,10 @@ def lego_argv(
     email: str,
     random_sleep: bool,
     force: bool = False,
+    dns: str = "cloudflare",
 ) -> list[str]:
     """``docker run`` argv for one lego v5 ``run`` (obtains, or renews when
-    due). The Cloudflare token comes from a dotenv file in ``vm_env_dir``
+    due). ``dns`` is lego's DNS provider code. The DNS token comes from a dotenv file in ``vm_env_dir``
     (written right before, removed right after); nothing else is mounted."""
     argv = [
         "docker",
@@ -132,7 +133,12 @@ def lego_argv(
         "/run-env/lego.env",
         "--accept-tos",
         "--dns",
-        "cloudflare",
+        dns,
+        # propagation is checked at the zone's authoritative servers only: a
+        # caching resolver (the VM's, the router's) answers an early check
+        # with "no such record" and keeps that for the zone's negative TTL
+        # (Cloudflare: 30 min), failing every later check of the run
+        "--dns.propagation.disable-rns",
         "--domains",
         f"*.{domain}",
         "--key-type",

@@ -101,8 +101,8 @@ With [HTTPS for agent web UIs](/agx/how-to/https/) (`agx web`), a Caddy proxy in
 routed only after agx proved from inside it that its UI refuses anonymous requests, and `expose` refuses while the UI
 port is also published elsewhere. Agents trust exactly the proxy's fixed address for `X-Forwarded-*` (so their cookies
 are `Secure`), and the proxy ignores clients' own forwarded headers. The proxy runs read-only, without Linux
-capabilities, and joins only an internal network with the exposed agents. The Cloudflare token it takes to get the
-certificate can edit the whole DNS zone; it never enters the proxy or an agent, only the short-lived lego container.
+capabilities, and joins only an internal network with the exposed agents. The DNS token it takes to get the
+certificate can edit its whole zone (your domain, or with `--acme-alias` only a spare domain); it never enters the proxy or an agent, only the short-lived lego container.
 Anyone on the tailnet who can reach the VM's port 443 can reach every exposed agent's sign-in page.
 
 ### 6. The Honcho memory server

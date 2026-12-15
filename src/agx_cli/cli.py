@@ -1516,9 +1516,25 @@ def web_group() -> None:
 
 @web_group.command("set-domain")
 @click.argument("domain")
-def web_set_domain(domain: str) -> None:
+@click.option(
+    "--dns-provider",
+    type=click.Choice(["cloudflare", "hetzner"]),
+    default=None,
+    help="Where the zone holding DOMAIN lives (default: keep the current one, initially cloudflare).",
+)
+@click.option(
+    "--acme-alias",
+    default=None,
+    metavar="NAME",
+    help=(
+        "Keep DOMAIN's records yourself: *.DOMAIN A <tailnet ip> and _acme-challenge.DOMAIN "
+        "CNAME NAME. agx only checks them, and the token only needs the zone of NAME. "
+        "'' turns it off."
+    ),
+)
+def web_set_domain(domain: str, dns_provider: str | None, acme_alias: str | None) -> None:
     """Set the parent domain (agents become <agent>.<domain>)."""
-    _run(web_cmd.set_domain, domain)
+    _run(web_cmd.set_domain, domain, dns_provider=dns_provider, acme_alias=acme_alias)
 
 
 @web_group.command("set-token")
@@ -1527,10 +1543,13 @@ def web_set_domain(domain: str) -> None:
     "token_file",
     required=True,
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="File holding a Cloudflare API token with Zone:Read + DNS:Edit on one zone.",
+    help=(
+        "File holding the DNS provider's API token: Cloudflare, Zone:Read + DNS:Edit on the zone; "
+        "Hetzner, read & write in the Console project that holds the zone."
+    ),
 )
 def web_set_token(token_file: Path) -> None:
-    """Store the Cloudflare API token (0600; only lego ever gets it)."""
+    """Store the DNS provider's API token (0600; only lego ever gets it)."""
     _run(web_cmd.set_token, token_file=token_file)
 
 

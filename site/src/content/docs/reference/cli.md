@@ -1744,7 +1744,7 @@ Commands:
   mobile      Install Hermes' mobile-app connector in an exposed agent (asks first).
   renew       Renew the wildcard certificate when due and reload the proxy.
   set-domain  Set the parent domain (agents become <agent>.<domain>).
-  set-token   Store the Cloudflare API token (0600; only lego ever gets it).
+  set-token   Store the DNS provider's API token (0600; only lego ever gets it).
   status      Show the domain, certificate and exposed agents.
   unexpose    Stop serving an agent's web UI (route first, then its network and settings).
   up          Set up or start the proxy: DNS record, certificate, proxy, tailnet :443.
@@ -1829,7 +1829,13 @@ Usage: agx web set-domain [OPTIONS] DOMAIN
   Set the parent domain (agents become <agent>.<domain>).
 
 Options:
-  -h, --help  Show this message and exit.
+  --dns-provider [cloudflare|hetzner]
+                                  Where the zone holding DOMAIN lives (default: keep the current
+                                  one, initially cloudflare).
+  --acme-alias NAME               Keep DOMAIN's records yourself: *.DOMAIN A <tailnet ip> and _acme-
+                                  challenge.DOMAIN CNAME NAME. agx only checks them, and the token
+                                  only needs the zone of NAME. '' turns it off.
+  -h, --help                      Show this message and exit.
 ```
 
 ## agx web set-token
@@ -1837,11 +1843,11 @@ Options:
 ```text
 Usage: agx web set-token [OPTIONS]
 
-  Store the Cloudflare API token (0600; only lego ever gets it).
+  Store the DNS provider's API token (0600; only lego ever gets it).
 
 Options:
-  --file FILE  File holding a Cloudflare API token with Zone:Read + DNS:Edit on one zone.
-               [required]
+  --file FILE  File holding the DNS provider's API token: Cloudflare, Zone:Read + DNS:Edit on the
+               zone; Hetzner, read & write in the Console project that holds the zone.  [required]
   -h, --help   Show this message and exit.
 ```
 

@@ -14,7 +14,7 @@ import os
 import platform
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import tomlkit
@@ -468,11 +468,19 @@ class WebConfig(BaseModel):
     """``agx web``: HTTPS for agent web UIs under the user's own domain,
     tailnet only. ``domain`` is the parent of the agent names
     (``<agent>.<domain>``); one wildcard certificate ``*.<domain>`` from an
-    ACME CA via DNS-01 at Cloudflare, served by a Caddy proxy in the VM."""
+    ACME CA via DNS-01 at the DNS provider (Cloudflare or Hetzner), served by
+    a Caddy proxy in the VM."""
 
     model_config = ConfigDict(extra="forbid")
 
     domain: str = ""
+    # where the zone holding ``domain`` lives; the token is the provider's
+    dns_provider: Literal["cloudflare", "hetzner"] = "cloudflare"
+    # When set, the user keeps ``*.<domain> A <tailnet ip>`` and
+    # ``_acme-challenge.<domain> CNAME <acme_alias>`` at the domain's DNS
+    # themselves; agx only checks them, and the token needs only the zone of
+    # this name (where lego writes the challenge TXT, following the CNAME).
+    acme_alias: str = ""
     # VM-loopback port of the proxy's TLS listener; tailscaled forwards the
     # node's :443 to it (TCP passthrough).
     tls_port: int = Field(default=18443, ge=1024, le=65535)
@@ -492,6 +500,16 @@ class WebConfig(BaseModel):
             r"(?=.{4,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", v
         ):
             raise ValueError("web.domain must be a DNS name like agents.example.com")
+        return v
+
+    @field_validator("acme_alias")
+    @classmethod
+    def _validate_acme_alias(cls, v: str) -> str:
+        v = v.strip().lower().rstrip(".")
+        if v and not re.fullmatch(
+            r"(?=.{4,240}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", v
+        ):
+            raise ValueError("web.acme_alias must be a DNS name like _acme-challenge.example.net")
         return v
 
     @field_validator("subnet")

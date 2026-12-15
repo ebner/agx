@@ -12,45 +12,15 @@ The token is sent as a bearer header only; error messages never include it
 
 from __future__ import annotations
 
-import json
-import urllib.error
 import urllib.parse
-import urllib.request
-from collections.abc import Callable
 from typing import Any, Final
 
+from agx_cli.dnsapi import Transport, json_transport
 from agx_cli.errors import RuntimeFailure, UserError
 
 API: Final = "https://api.cloudflare.com/client/v4"
 
-# (method, url, token, json body or None) -> (status, parsed json)
-Transport = Callable[[str, str, str, dict[str, Any] | None], tuple[int, dict[str, Any]]]
-
-
-def _urllib_transport(
-    method: str, url: str, token: str, body: dict[str, Any] | None
-) -> tuple[int, dict[str, Any]]:
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(
-        url,
-        data=data,
-        method=method,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "User-Agent": "agx",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return resp.status, json.loads(resp.read() or b"{}")
-    except urllib.error.HTTPError as e:
-        try:
-            return e.code, json.loads(e.read() or b"{}")
-        except ValueError:
-            return e.code, {}
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise RuntimeFailure(f"Cloudflare API unreachable: {getattr(e, 'reason', e)}") from e
+_urllib_transport: Final[Transport] = json_transport("Cloudflare")
 
 
 class Cloudflare:
@@ -177,3 +147,30 @@ def shadowing_records(cf: Cloudflare, zone: str, *, host: str) -> list[dict[str,
     """Records for an exact agent hostname: they take precedence over the
     wildcard, so ``host`` would no longer reach the VM."""
     return cf.records(zone, host)
+
+
+class CloudflareDns:
+    """:class:`agx_cli.dnsapi.Dns` for Cloudflare."""
+
+    name = "Cloudflare"
+    lego_code = "cloudflare"
+
+    def __init__(self, token: str, client: Cloudflare | None = None) -> None:
+        self._token = token
+        self._api = client or Cloudflare(token)
+
+    def lego_env(self) -> dict[str, str]:
+        # one token with Zone:Read + DNS:Edit serves both of lego's variables
+        return {"CF_DNS_API_TOKEN": self._token, "CF_ZONE_API_TOKEN": self._token}
+
+    def zone_id(self, domain: str) -> str:
+        return self._api.zone_id(domain)
+
+    def ensure_record(self, zone: str, *, name: str, content: str, marker: str) -> dict[str, Any]:
+        return ensure_record(self._api, zone, name=name, content=content, marker=marker)
+
+    def delete_record(self, zone: str, *, name: str, marker: str) -> int:
+        return delete_record(self._api, zone, name=name, marker=marker)
+
+    def shadowing_records(self, zone: str, *, host: str) -> list[dict[str, Any]]:
+        return shadowing_records(self._api, zone, host=host)

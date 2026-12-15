@@ -90,7 +90,7 @@ def test_lego_argv() -> None:
     i = argv.index("goacme/lego@sha256:" + "a" * 64)
     assert argv[i + 1 :] == [
         "run", "--path", "/data", "--env-file", "/run-env/lego.env", "--accept-tos",
-        "--dns", "cloudflare", "--domains", "*.agents.example.com", "--key-type", "EC384",
+        "--dns", "cloudflare", "--dns.propagation.disable-rns", "--domains", "*.agents.example.com", "--key-type", "EC384",
         "--server", "letsencrypt-staging", "--renew-days", "30", "--log.format", "text",
         "--email", "ops@example.com", "--no-random-sleep",
     ]  # fmt: skip
@@ -147,3 +147,18 @@ def test_lego_force_renews_now() -> None:
     )
     assert "--renew-force" not in web_render.lego_argv(**kw)  # type: ignore[arg-type]
     assert "--renew-force" in web_render.lego_argv(**kw, force=True)  # type: ignore[arg-type]
+
+
+def test_lego_checks_propagation_at_the_authoritative_servers_only() -> None:
+    argv = web_render.lego_argv(
+        image="goacme/lego@sha256:" + "b" * 64,
+        vm_lego_dir="/d/lego",
+        vm_env_dir="/d/run",
+        domain="agents.example.com",
+        server="letsencrypt",
+        renew_days=30,
+        email="",
+        random_sleep=False,
+    )
+    assert "--dns.propagation.disable-rns" in argv
+    assert "--dns.propagation.disable-ans" not in argv
