@@ -6,6 +6,8 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-15
+
 ### Added
 - `agx web`: HTTPS for agent web UIs under your own domain, tailnet only. Each exposed agent gets `https://<agent>.<web.domain>` on port 443 of the VM's tailnet address, with one wildcard certificate from Let's Encrypt (DNS-01 at Cloudflare or Hetzner DNS, `set-domain --dns-provider`; obtained and renewed daily by the official lego image; the token never reaches the proxy or an agent). Hetzner Console tokens are scoped to a project, so a domain's zone alone in its own project gives a token that reaches nothing else (Hetzner support is tested against a model of its API, not yet against the live service). With `set-domain --acme-alias <name>` you keep the two records of the agents' domain yourself (`*.<domain> A`, `_acme-challenge.<domain> CNAME <name>`), agx only checks them, and the token only needs the zone of a spare domain where lego answers the challenge. A hardened stock Caddy in the VM serves exactly the exposed names; `tailscale serve --tcp=443` passes TLS through to it. Commands: `set-domain`, `set-token`, `up`, `expose`, `unexpose`, `mobile`, `renew`, `status`, `logs`, `down`, `destroy`. `expose` sets up the Hermes Webapp itself (`webapp.*`, `public_url`, `dashboard.trusted_proxies` = the proxy, so cookies are `Secure`) and routes an agent only after it proved from inside the agent that the UI refuses anonymous requests; it refuses while the UI port is also published elsewhere. OpenClaw gateways are checked (token auth, trusted proxy, allowed origin) and agx prints the `openclaw config set` commands until they qualify. `agx web mobile` installs Hermes' mobile-app connector on request, pinned to the image's catalog. libvirt with the data dir on the host only. See https://ebner.github.io/agx/how-to/https/
 - `agx doctor`: `web_proxy`, `web_cert` (expiry, last renewal, cron entry), `web_dns`, `web_serve` and `<agent>.web_url`, warnings only.
@@ -121,7 +123,8 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 
 Initial development; see the git history up to tag `v0.1.1` (2026-05-12).
 
-[Unreleased]: https://github.com/ebner/agx/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/ebner/agx/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/ebner/agx/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/ebner/agx/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/ebner/agx/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ebner/agx/compare/v0.2.0...v0.3.0
