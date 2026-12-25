@@ -8,10 +8,7 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 
 ### Added
 - `agx doctor`: `<name>.plugin_loads` warns when the running Hermes gateway (default or a named profile's) could not load a plugin at its start, with the plugin and Hermes' reason. Hermes carries on without such a plugin and only logs it, so whatever the plugin did stops silently.
-- `agx doctor-cron` mails that warning like a failure (all other warnings are still only listed in its mails), and a "recovered" mail once doctor has seen the plugins load again. `status` and the JSON of `run` list it under `mailed_warnings`.
-
-### Fixed
-- Docs: the HTTPS page said `agx doctor-cron` mails certificate warnings (`web_cert`); it only lists them.
+- `agx doctor-cron` mails two warnings like failures: `<name>.plugin_loads`, and `web_cert` (the HTTPS certificate is about to expire, a renewal failed, or the renewal cron entry is gone; the HTTPS page already said so, but it was only listed in other mails). A "recovered" mail follows once doctor has seen the problem fixed. All other warnings are still only listed. `status` and the JSON of `run` list it under `mailed_warnings`.
 
 ## [0.6.0] - 2026-12-15
 

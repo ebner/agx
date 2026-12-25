@@ -20,11 +20,13 @@ Design:
   every failing check with its detail; failures gone ⇒ one "recovered"
   mail. A persistently red setup therefore produces exactly one mail,
   not one per interval. Warnings are reported in the body for context
-  but don't trigger a mail, with one exception: ``<agent>.plugin_loads``
-  (``MAILED_WARNINGS``). It can't be a ``fail`` (``agx upgrade`` would
-  roll back over a plugin that was already broken), and nobody notices a
-  plugin that silently stopped working. Once mailed it counts as gone
-  only when doctor saw all plugins load, not when it couldn't tell.
+  but don't trigger a mail, with two exceptions (``MAILED_WARNINGS``):
+  ``<agent>.plugin_loads`` and ``web_cert``. They can't be a ``fail``
+  (``agx upgrade`` would roll an agent back over a problem that has
+  nothing to do with the upgrade), and nobody notices a plugin that
+  silently stopped working or a certificate that no longer renews until
+  it is too late. Once mailed they count as gone only when doctor saw
+  them fixed, not when it couldn't tell.
 - Upstream releases: at most every ``update_check_hours`` (default 24,
   0 = off) ``run`` also mails, once per new release per agent, which
   agents can be upgraded, with condensed release notes
@@ -63,8 +65,8 @@ CRON_MARKER = "# agents toolkit — managed doctor-cron entry"
 STATE_DIRNAME = ".doctor-cron"
 LOG_FILENAME = ".doctor-cron.log"
 
-# Per-agent warnings that are mailed like failures (name after `<agent>.`).
-MAILED_WARNINGS = ("plugin_loads",)
+# Warnings that are mailed like failures (without the `<agent>.` prefix).
+MAILED_WARNINGS = ("plugin_loads", "web_cert")
 
 
 # ---------- install / uninstall / status ----------
@@ -265,32 +267,38 @@ def _mailed_warnings(
 ) -> dict[str, str]:
     """The current :data:`MAILED_WARNINGS` rows (name -> detail).
 
-    One mailed before stays until doctor saw the plugins load or the agent
-    is gone: during a restart, with the VM down, on a failed probe, or once
-    the log of the gateway's start is rotated away the check can't tell, and
-    dropping it then would mail "recovered" about a plugin still broken."""
-    from agx_cli import ops
-
+    One mailed before stays until doctor saw the problem gone or what it is
+    about no longer exists (:func:`_settled`): during a restart, with the VM
+    down or on a failed probe doctor can't tell, and dropping it then would
+    mail "recovered" about something still broken."""
     rows = {c.name: c for c in report.checks if c.name.rpartition(".")[2] in MAILED_WARNINGS}
     alerts = {
         name: c.detail
         for name, c in rows.items()
         if c.status == "warn" and not c.detail.startswith("probe failed")
     }
-    pending = {
-        name
-        for name in previous - set(alerts)
-        if name not in rows or rows[name].detail != ops.PLUGIN_LOADS_CLEAN
-    }
-    if pending:
-        try:
-            agents = {agent for _, _, agent in ops._services_to_check(cfg, None)}
-        except Exception:  # compose unreadable: can't tell, keep them
-            agents = {name.rpartition(".")[0] for name in pending}
-        for name in pending:
-            if name.rpartition(".")[0] in agents:
-                alerts[name] = "reported before; could not be checked this time"
+    for name in previous - set(alerts):
+        if not _settled(cfg, name, rows.get(name)):
+            alerts[name] = "reported before; could not be checked this time"
     return alerts
+
+
+def _settled(cfg: cfg_mod.AgentsConfig, name: str, row: ops.CheckResult | None) -> bool:
+    """Whether a mailed warning that isn't reported any more is really over."""
+    from agx_cli import ops, web_cmd
+
+    try:
+        if name == "web_cert":
+            if row is not None:
+                return row.status == "ok"
+            state = web_cmd.read_state(cfg)
+            return not state.get("installed") or bool(state.get("stopped"))
+        if row is not None and row.detail == ops.PLUGIN_LOADS_CLEAN:
+            return True
+        agent = name.rpartition(".")[0]
+        return agent not in {a for _, _, a in ops._services_to_check(cfg, None)}
+    except Exception:  # compose or web state unreadable: can't tell
+        return False
 
 
 def _check_updates(

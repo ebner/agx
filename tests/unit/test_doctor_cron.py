@@ -293,6 +293,37 @@ def test_run_mails_plugin_warnings_and_takes_them_back_only_when_sure(
     assert poll()["mailed_warnings"] == []
 
 
+def test_run_mails_certificate_warnings(
+    cfg: AgentsConfig, saved_config: Path, sendmail, mocker
+) -> None:
+    mocker.patch("agx_cli.ui.emit")
+    cfg.doctor_cron.mail_to = ["ops@example.org"]
+    cfg_mod.save(cfg, saved_config)
+    web_state = mocker.patch("agx_cli.web_cmd.read_state", return_value={"installed": True})
+    doctor = mocker.patch("agx_cli.ops.doctor")
+
+    def poll(status: str | None) -> tuple[list[str], bool]:
+        doctor.return_value = _report(**({"web_cert": status} if status else {}))
+        r = doctor_cron.run(config_path=saved_config)
+        return r["mailed_warnings"], r["notified"]
+
+    assert poll("ok") == ([], False)
+    assert poll("warn") == (["web_cert"], True)
+    assert _sent(sendmail)["Subject"] == "[agents] doctor: 1 warning(s) (web_cert)"
+    assert poll("warn") == (["web_cert"], False)
+    assert poll(None) == (["web_cert"], False)  # not checked: the VM was down
+    web_state.side_effect = OSError("unreadable")
+    assert poll(None) == (["web_cert"], False)
+    web_state.side_effect = None
+    assert poll("ok") == ([], True)
+    assert "recovered" in _sent(sendmail)["Subject"]
+
+    # `agx web down` / `destroy`: nothing left to renew.
+    poll("warn")
+    web_state.return_value = {"installed": True, "stopped": True}
+    assert poll(None)[0] == []
+
+
 def test_run_without_recipients_records_state_but_never_mails(
     saved_config: Path, sendmail, mocker
 ) -> None:

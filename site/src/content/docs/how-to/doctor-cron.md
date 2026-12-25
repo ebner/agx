@@ -9,7 +9,7 @@ sidebar:
 
 ## doctor-cron
 
-Host cron that runs `agx doctor` every N minutes and mails **on state change only** — one mail when a check turns red (with every failing check's detail and the fix one-liner), one when everything is green again. Warnings are listed for context but don't trigger a mail, with one exception: `<agent>.plugin_loads`, a plugin that the running Hermes gateway could not load. It is mailed like a failure, and counts as fixed only once `agx doctor` has seen all plugins load (not while the gateway is down, for example). Delivery is through the host's `sendmail` (postfix, msmtp, …): the toolkit carries no SMTP config, and `install` refuses when no `sendmail` is on PATH.
+Host cron that runs `agx doctor` every N minutes and mails **on state change only** — one mail when a check turns red (with every failing check's detail and the fix one-liner), one when everything is green again. Warnings are listed for context but don't trigger a mail, with two exceptions that are mailed like failures: `<agent>.plugin_loads` (a plugin that the running Hermes gateway could not load) and `web_cert` (the [HTTPS](/agx/how-to/https/#renewal) certificate is about to expire, a renewal failed, or the renewal cron entry is gone). They count as fixed only once `agx doctor` has seen them fixed, not while the VM or the gateway is down, for example. Delivery is through the host's `sendmail` (postfix, msmtp, …): the toolkit carries no SMTP config, and `install` refuses when no `sendmail` is on PATH.
 
 ```bash
 agx doctor-cron install --mail you@example.org [--every 15] [--update-check-hours 24]
