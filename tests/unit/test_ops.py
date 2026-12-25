@@ -1960,6 +1960,139 @@ def test_default_plugins_probe_reads_config_and_plugin_dirs(tmp_path: Path, monk
     }
 
 
+# ---------- plugin_loads ----------
+
+
+def _run_plugin_loads(cfg: AgentsConfig, mocker, result: MpResult) -> list[Any]:
+    from agx_cli.ops import DoctorReport, _check_plugin_loads
+
+    mocker.patch("agx_cli.mp.exec_in_vm", return_value=result)
+    report = DoctorReport()
+    _check_plugin_loads(cfg, "hermes-coder", "coder", report)
+    return report.checks
+
+
+def _gateways(*gateways: dict[str, Any]) -> MpResult:
+    return _ok(json.dumps({"gateways": list(gateways)}) + "\n")
+
+
+def test_plugin_loads_warns_with_plugin_reason_and_restart(cfg, mocker) -> None:
+    (check,) = _run_plugin_loads(
+        cfg,
+        mocker,
+        _gateways(
+            {"profile": None, "failed": {"notes": "load timed out after 10s"}, "lost": False},
+            {"profile": "work", "failed": {"mail\x1b[2J": "boom"}, "lost": False},
+        ),
+    )
+    assert (check.name, check.status) == ("coder.plugin_loads", "warn")
+    assert "default profile: notes: load timed out after 10s" in check.detail
+    assert "profile 'work': mail" in check.detail
+    assert "`agx restart coder`" in check.detail
+    assert "\x1b[2J" not in check.detail
+
+
+@pytest.mark.parametrize(
+    ("gateways", "status", "text"),
+    [
+        ([{"profile": None, "failed": {}, "lost": False}], "ok", "no plugin failed"),
+        ([{"profile": None, "failed": {}, "lost": True}], "ok", "unknown for default profile"),
+        ([], "ok", "no gateway running"),
+        ([{"profile": None, "error": "PermissionError"}], "warn", "unreadable (PermissionError)"),
+    ],
+)
+def test_plugin_loads_other_outcomes(cfg, mocker, gateways, status, text) -> None:
+    (check,) = _run_plugin_loads(cfg, mocker, _gateways(*gateways))
+    assert check.status == status
+    assert text in check.detail
+
+
+def test_plugin_loads_probe_failure_is_reported_and_container_down_is_not(cfg, mocker) -> None:
+    (check,) = _run_plugin_loads(cfg, mocker, _fail("Traceback\nValueError: x"))
+    assert (check.status, check.detail) == ("warn", "probe failed: ValueError: x")
+    (check,) = _run_plugin_loads(cfg, mocker, _ok("garbage\n"))
+    assert check.status == "warn"
+    assert _run_plugin_loads(cfg, mocker, _fail('service "hermes-coder" is not running')) == []
+
+
+def _probe_plugin_loads(tmp_path: Path, *, ticks_in_proc: int = 5000) -> Any:
+    """Run the real probe against a fake HERMES_HOME and /proc. The gateway
+    (pid 42) started 50 s after a boot at epoch 1_800_000_000."""
+    import subprocess
+    import sys
+
+    from agx_cli.ops import _PLUGIN_LOADS_PROBE
+
+    proc = tmp_path / "proc"
+    (proc / "42").mkdir(parents=True, exist_ok=True)
+    fields = ["S"] + ["0"] * 18 + [str(ticks_in_proc)] + ["0"] * 5
+    (proc / "42" / "stat").write_text(f"42 (her mes) x) {' '.join(fields)}", encoding="utf-8")
+    (proc / "stat").write_text("cpu 0\nbtime 1800000000\n", encoding="utf-8")
+    script = (
+        _PLUGIN_LOADS_PROBE.replace("/opt/data", str(tmp_path / "data"))
+        .replace('"/proc/', f'"{proc}/')
+        .replace('os.sysconf("SC_CLK_TCK")', "100")
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script, "360"], capture_output=True, text=True, check=True
+    ).stdout
+    return json.loads(out)["gateways"]
+
+
+def _log_line(offset: float, text: str, tag: str = "") -> str:
+    """One Hermes log line, ``offset`` seconds after the fake gateway start."""
+    import time
+
+    at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(1_800_000_050 + offset))
+    return f"{at},123 WARNING{tag} hermes_cli.plugins: {text}\n"
+
+
+def test_plugin_loads_probe_counts_only_the_running_gateways_start(tmp_path: Path) -> None:
+    home = tmp_path / "data"
+    logs = home / "logs"
+    logs.mkdir(parents=True)
+    state = {"pid": 42, "start_time": 5000, "served_profiles": ["work"]}
+    (home / "gateway_state.json").write_text(json.dumps(state), encoding="utf-8")
+    (logs / "errors.log").write_text(
+        _log_line(-30, "Failed to load plugin 'fixed-since': before this start")
+        + "Traceback (most recent call last):\n"
+        + _log_line(11, "Failed to load plugin 'notes': load timed out after 10s (it's stuck)")
+        + _log_line(12, "Failed to load plugin 'tagged': boom", tag=" [20270115_1]")
+        + _log_line(12, "Plugin 'notes' called register_hook() after its load timed out; ignored")
+        + _log_line(4000, "Failed to load plugin 'cli-only': a later CLI run"),
+        encoding="utf-8",
+    )
+    work = home / "profiles" / "work"  # served by the default gateway
+    (work / "logs").mkdir(parents=True)
+    (work / "logs" / "errors.log").write_text(
+        _log_line(5, "Failed to load plugin 'w': no"), encoding="utf-8"
+    )
+    (home / "profiles" / "idle").mkdir()  # no gateway at all
+
+    assert _probe_plugin_loads(tmp_path) == [
+        {
+            "profile": None,
+            "failed": {"notes": "load timed out after 10s (it's stuck)", "tagged": "boom"},
+            "lost": False,
+        },
+        {"profile": "work", "failed": {"w": "no"}, "lost": False},
+    ]
+    # Same pid, other start time: the recorded gateway is gone, the pid was reused.
+    assert _probe_plugin_loads(tmp_path, ticks_in_proc=9999) == []
+
+
+def test_plugin_loads_probe_says_when_the_start_was_rotated_away(tmp_path: Path) -> None:
+    logs = tmp_path / "data" / "logs"
+    logs.mkdir(parents=True)
+    (tmp_path / "data" / "gateway_state.json").write_text(
+        json.dumps({"pid": 42, "start_time": 5000}), encoding="utf-8"
+    )
+    (logs / "errors.log").write_text(_log_line(9000, "later"), encoding="utf-8")
+    assert _probe_plugin_loads(tmp_path)[0]["lost"] is False  # nothing rotated: the log is whole
+    (logs / "errors.log.1").write_text(_log_line(8000, "later too"), encoding="utf-8")
+    assert _probe_plugin_loads(tmp_path)[0]["lost"] is True
+
+
 # ---------- container down vs. a missing file inside a running container ----------
 
 

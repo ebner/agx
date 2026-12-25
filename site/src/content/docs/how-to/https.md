@@ -145,7 +145,8 @@ agx turns off Hermes' automatic plugin installs, so this connector is never inst
 
 A crontab entry runs `agx web renew --cron` daily. lego renews 30 days before expiry (`web.renew_days`); a new
 certificate is swapped in and the proxy reloaded. `agx doctor` warns (`web_cert`) when the certificate has fewer than
-14 days left, a renewal failed, or the cron entry is gone; `agx doctor-cron` mails it. Renew by hand with
+14 days left, a renewal failed, or the cron entry is gone. It is a warning, so `agx doctor-cron` lists it in its mails
+but doesn't send one for it alone. Renew by hand with
 `agx web renew` (add `--force` to renew now).
 
 ## How it fits together

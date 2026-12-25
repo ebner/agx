@@ -20,7 +20,11 @@ Design:
   every failing check with its detail; failures gone ⇒ one "recovered"
   mail. A persistently red setup therefore produces exactly one mail,
   not one per interval. Warnings are reported in the body for context
-  but never trigger a mail on their own.
+  but don't trigger a mail, with one exception: ``<agent>.plugin_loads``
+  (``MAILED_WARNINGS``). It can't be a ``fail`` (``agx upgrade`` would
+  roll back over a plugin that was already broken), and nobody notices a
+  plugin that silently stopped working. Once mailed it counts as gone
+  only when doctor saw all plugins load, not when it couldn't tell.
 - Upstream releases: at most every ``update_check_hours`` (default 24,
   0 = off) ``run`` also mails, once per new release per agent, which
   agents can be upgraded, with condensed release notes
@@ -46,15 +50,21 @@ import sys
 import textwrap
 from email.message import EmailMessage
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agx_cli import config as cfg_mod
 from agx_cli import ui
 from agx_cli.errors import RuntimeFailure, UserError
 
+if TYPE_CHECKING:
+    from agx_cli import ops
+
 CRON_MARKER = "# agents toolkit — managed doctor-cron entry"
 STATE_DIRNAME = ".doctor-cron"
 LOG_FILENAME = ".doctor-cron.log"
+
+# Per-agent warnings that are mailed like failures (name after `<agent>.`).
+MAILED_WARNINGS = ("plugin_loads",)
 
 
 # ---------- install / uninstall / status ----------
@@ -149,6 +159,7 @@ def status(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> dict[str, Any]
         "mail_to": cfg.doctor_cron.mail_to,
         "last_run": state.get("checked_at"),
         "failing": state.get("failing", []),
+        "mailed_warnings": state.get("mailed_warnings", []),
         "last_notified": state.get("notified_at"),
         "update_check_hours": cfg.doctor_cron.update_check_hours,
         "updates_checked_at": state.get("updates_checked_at"),
@@ -163,6 +174,7 @@ def status(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> dict[str, Any]
             f"mail to:   {', '.join(cfg.doctor_cron.mail_to) or '(none)'}\n"
             f"last run:  {info['last_run'] or '(never)'}\n"
             f"failing:   {', '.join(failing) if failing else '(none)'}\n"
+            f"warnings:  {', '.join(info['mailed_warnings']) or '(none that are mailed)'}\n"
             f"notified:  {info['last_notified'] or '(never)'}\n"
             f"updates:   "
             + (
@@ -197,18 +209,28 @@ def run(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> dict[str, Any]:
 
     previous = _read_state(cfg)
     prev_failing = set(previous.get("failing", []))
-    changed = set(failing) != prev_failing
+    prev_alerts = set(previous.get("mailed_warnings") or [])
+    alerts = _mailed_warnings(cfg, report, prev_alerts)
+    changed = set(failing) != prev_failing or set(alerts) != prev_alerts
 
     notified = False
     if changed and cfg.doctor_cron.mail_to:
-        subject = _mail_subject(failing)
-        body = _mail_body(cfg, failing=failing, warning=warning, previous=prev_failing, when=now)
+        subject = _mail_subject(failing, alerts)
+        body = _mail_body(
+            cfg,
+            failing=failing,
+            alerts=alerts,
+            warning={n: d for n, d in warning.items() if n not in alerts},
+            previous=prev_failing | prev_alerts,
+            when=now,
+        )
         _send_mail(cfg.doctor_cron.mail_to, subject, body)
         notified = True
 
     state = {
         "checked_at": now,
         "failing": sorted(failing),
+        "mailed_warnings": sorted(alerts),
         "notified_at": now if notified else previous.get("notified_at"),
         "updates_checked_at": previous.get("updates_checked_at"),
         "updates_notified": previous.get("updates_notified") or {},
@@ -221,6 +243,7 @@ def run(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> dict[str, Any]:
         "status": "fail" if failing else "ok",
         "failing": sorted(failing),
         "warning": sorted(warning),
+        "mailed_warnings": sorted(alerts),
         "changed": changed,
         "notified": notified,
         "update_notified": update_mailed,
@@ -235,6 +258,39 @@ def run(*, config_path: Path = cfg_mod.DEFAULT_CONFIG_PATH) -> dict[str, Any]:
         ),
     )
     return result
+
+
+def _mailed_warnings(
+    cfg: cfg_mod.AgentsConfig, report: ops.DoctorReport, previous: set[str]
+) -> dict[str, str]:
+    """The current :data:`MAILED_WARNINGS` rows (name -> detail).
+
+    One mailed before stays until doctor saw the plugins load or the agent
+    is gone: during a restart, with the VM down, on a failed probe, or once
+    the log of the gateway's start is rotated away the check can't tell, and
+    dropping it then would mail "recovered" about a plugin still broken."""
+    from agx_cli import ops
+
+    rows = {c.name: c for c in report.checks if c.name.rpartition(".")[2] in MAILED_WARNINGS}
+    alerts = {
+        name: c.detail
+        for name, c in rows.items()
+        if c.status == "warn" and not c.detail.startswith("probe failed")
+    }
+    pending = {
+        name
+        for name in previous - set(alerts)
+        if name not in rows or rows[name].detail != ops.PLUGIN_LOADS_CLEAN
+    }
+    if pending:
+        try:
+            agents = {agent for _, _, agent in ops._services_to_check(cfg, None)}
+        except Exception:  # compose unreadable: can't tell, keep them
+            agents = {name.rpartition(".")[0] for name in pending}
+        for name in pending:
+            if name.rpartition(".")[0] in agents:
+                alerts[name] = "reported before; could not be checked this time"
+    return alerts
 
 
 def _check_updates(
@@ -311,19 +367,23 @@ def _write_state(cfg: cfg_mod.AgentsConfig, state: dict[str, Any]) -> None:
 MAIL_WIDTH = 76
 
 
-def _mail_subject(failing: dict[str, str]) -> str:
-    """ASCII-only (no RFC 2047 encoding) and names the failing checks."""
-    if not failing:
+def _mail_subject(failing: dict[str, str], alerts: dict[str, str]) -> str:
+    """ASCII-only (no RFC 2047 encoding) and names the checks: the failing
+    ones, else the mailed warnings."""
+    if not failing and not alerts:
         return "[agents] doctor: recovered - all checks green"
-    names = sorted(failing)
+    names = sorted(failing or alerts)
     shown = ", ".join(names[:3]) + (f" +{len(names) - 3} more" if len(names) > 3 else "")
-    return f"[agents] doctor: {len(names)} check(s) failing ({shown})"
+    return (
+        f"[agents] doctor: {len(names)} {'check(s) failing' if failing else 'warning(s)'} ({shown})"
+    )
 
 
 def _mail_body(
     cfg: cfg_mod.AgentsConfig,
     *,
     failing: dict[str, str],
+    alerts: dict[str, str],
     warning: dict[str, str],
     previous: set[str],
     when: str,
@@ -354,13 +414,15 @@ def _mail_body(
 
     if failing:
         section(f"FAILING ({len(failing)})", failing)
-    else:
+    if alerts:
+        section(f"WARNING ({len(alerts)})", alerts)
+    if not failing and not alerts:
         lines.extend(["", "All checks green."])
-    recovered = sorted(previous - set(failing))
+    recovered = sorted(previous - set(failing) - set(alerts))
     if recovered:
         section(f"RECOVERED since last notice ({len(recovered)})", dict.fromkeys(recovered, ""))
     if warning:
-        section(f"Warnings ({len(warning)}, informational: never mailed on their own)", warning)
+        section(f"Other warnings ({len(warning)}, never mailed on their own)", warning)
     lines.extend(["", "-- ", "Full report: agx doctor"])
     return "\n".join(lines) + "\n"
 

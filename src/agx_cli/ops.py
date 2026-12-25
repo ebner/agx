@@ -229,6 +229,7 @@ def doctor(
             _check_profile_gateways(cfg, svc, agent_name, report)
             _check_web_access(cfg, svc, agent_name, report)
             _check_hermes_homes(cfg, svc, agent_name, report)
+            _check_plugin_loads(cfg, svc, agent_name, report)
             _check_firecrawl_sdk(cfg, svc, agent_name, report)
 
     if emit:
@@ -1572,6 +1573,163 @@ def _report_web_keyless(
         report.add(check, "ok", f"on by your choice in {', '.join(chosen)}")
     else:
         report.add(check, "ok", "anonymous public web search off")
+
+
+# Plugins load inside the gateway process, and a plugin can fail there while
+# the same plugin loads fine in a CLI process (one that imports `gateway.run`
+# deadlocks against the gateway's own import until Hermes' 10 s load
+# deadline). So `hermes plugins list`, a separate process, is no evidence.
+# Hermes logs each failure to `errors.log`; the live gateway's start time
+# comes from `gateway_state.json` (pid + /proc start ticks, so a dead or
+# recycled pid is not mistaken for it). Only the start-up window counts: CLI
+# runs write to the same log. A named profile without a gateway of its own
+# may be served by the default one (`served_profiles`).
+PLUGIN_LOAD_WINDOW_S: Final = GATEWAY_READY_TIMEOUT_S
+# The one `ok` that proves the plugins loaded ("skipped" and "unknown" are
+# `ok` too); doctor-cron takes a mailed plugin warning back only on this.
+PLUGIN_LOADS_CLEAN: Final = "no plugin failed to load when the gateway started"
+
+_PLUGIN_LOADS_PROBE = """\
+import glob, json, os, re, sys, time
+WINDOW = int(sys.argv[1])
+LINE = re.compile(
+    r"^(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d),\\d+ [A-Z]+(?: \\[[^\\]]*\\])? "
+    r"hermes_cli\\.plugins\\S*: Failed to load plugin '(.+?)': (.*)$"
+)
+
+def stamp(line):
+    try:
+        return time.mktime(time.strptime(line[:19], "%Y-%m-%d %H:%M:%S"))
+    except ValueError:
+        return None
+
+def gateway_state(home):
+    try:
+        with open(os.path.join(home, "gateway_state.json"), encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+def started(state):
+    try:
+        with open("/proc/%d/stat" % int(state["pid"])) as f:
+            ticks = int(f.read().rsplit(")", 1)[1].split()[19])
+        if ticks != int(state["start_time"]):
+            return None
+        with open("/proc/stat") as f:
+            boot = next(int(line.split()[1]) for line in f if line.startswith("btime "))
+    except (OSError, KeyError, TypeError, ValueError, IndexError, StopIteration):
+        return None
+    return boot + ticks / os.sysconf("SC_CLK_TCK")
+
+def failures(home, start):
+    files = glob.glob(os.path.join(home, "logs", "errors.log*"))
+    failed, oldest = {}, None
+    for path in sorted(files, key=os.path.getmtime):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                at = stamp(line)
+                if at is None:
+                    continue
+                oldest = at if oldest is None else min(oldest, at)
+                m = LINE.match(line)
+                if m and start - 2 <= at <= start + WINDOW:
+                    failed[m.group(2)[:100]] = m.group(3).strip()[:300]
+    # Rotated away: more than the live file exists and all of it is newer.
+    lost = len(files) > 1 and oldest is not None and oldest > start
+    return failed, lost
+
+main = gateway_state("/opt/data")
+main_start = started(main)
+served = main.get("served_profiles") or []
+homes = [(None, "/opt/data")] + [
+    (os.path.basename(p.rstrip("/")), p.rstrip("/"))
+    for p in sorted(glob.glob("/opt/data/profiles/*/"))
+]
+out = []
+for profile, home in homes:
+    start = main_start if profile is None else started(gateway_state(home))
+    if start is None and profile in served:
+        start = main_start
+    if start is None:
+        continue
+    try:
+        failed, lost = failures(home, start)
+        out.append({"profile": profile, "failed": failed, "lost": lost})
+    except OSError as e:
+        out.append({"profile": profile, "error": type(e).__name__})
+print(json.dumps({"gateways": out}))
+"""
+
+
+def _check_plugin_loads(cfg: AgentsConfig, svc: str, agent_name: str, report: DoctorReport) -> None:
+    """``warn`` when a running gateway could not load a plugin at its start.
+
+    Hermes logs the failure and carries on without the plugin, so whatever
+    it did stops silently. Never ``fail``: a plugin that was broken before
+    an ``agx upgrade`` must not roll the upgrade back. Silent when the
+    container isn't running (``container`` reports that).
+    """
+    check = f"{agent_name}.plugin_loads"
+    result = mp.exec_in_vm(
+        cfg.vm.name,
+        *_compose_exec_in_vm_argv(
+            cfg,
+            svc,
+            "python3",
+            "-c",
+            _PLUGIN_LOADS_PROBE,
+            str(PLUGIN_LOAD_WINDOW_S),
+            no_tty=True,
+        ),
+        check=False,
+    )
+    if result.returncode != 0:
+        if compose_runner.container_down(result.stderr):
+            return
+        reason = (result.stderr or "").strip().splitlines()
+        detail = reason[-1] if reason else f"rc={result.returncode}"
+        report.add(check, "warn", ui.sanitize_terminal(f"probe failed: {detail}"))
+        return
+    try:
+        probe = json.loads((result.stdout or "").strip().splitlines()[-1])
+        gateways = [g for g in probe["gateways"] if isinstance(g, dict)]
+    except (ValueError, IndexError, KeyError, TypeError):
+        report.add(check, "warn", "probe failed: probe printed no result")
+        return
+    if not gateways:
+        report.add(check, "ok", "skipped (no gateway running)")
+        return
+    problems: list[str] = []
+    unknown: list[str] = []
+    for gateway in gateways:
+        where = _where(gateway.get("profile"))
+        if gateway.get("error"):
+            problems.append(f"{where}: Hermes' error log is unreadable ({gateway['error']})")
+            continue
+        failed = gateway.get("failed")
+        if isinstance(failed, dict) and failed:
+            problems += [f"{where}: {name}: {why}" for name, why in sorted(failed.items())]
+        elif gateway.get("lost"):
+            unknown.append(where)
+    if problems:
+        report.add(
+            check,
+            "warn",
+            ui.sanitize_terminal(
+                "the running gateway works without plugins it could not load when it started. "
+                f"Fix or disable them, then `agx restart {agent_name}`:\n" + "\n".join(problems)
+            ),
+        )
+    elif unknown:
+        report.add(
+            check,
+            "ok",
+            f"unknown for {', '.join(unknown)}: the log of the gateway's start has been rotated away",
+        )
+    else:
+        report.add(check, "ok", PLUGIN_LOADS_CLEAN)
 
 
 def _check_firecrawl_sdk(

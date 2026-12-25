@@ -174,6 +174,7 @@ def test_run_mails_only_on_state_change(
         "status": "ok",
         "failing": [],
         "warning": [],
+        "mailed_warnings": [],
         "changed": False,
         "notified": False,
         "update_notified": [],
@@ -221,6 +222,75 @@ def test_run_mails_only_on_state_change(
     state = json.loads((cfg.paths.host_data_dir / ".doctor-cron" / "state.json").read_text())
     assert state["failing"] == []
     assert state["notified_at"] is not None
+
+
+def test_run_mails_plugin_warnings_and_takes_them_back_only_when_sure(
+    cfg: AgentsConfig, saved_config: Path, sendmail, mocker
+) -> None:
+    from agx_cli.ops import PLUGIN_LOADS_CLEAN
+
+    mocker.patch("agx_cli.ui.emit")
+    cfg.doctor_cron.mail_to = ["ops@example.org"]
+    cfg_mod.save(cfg, saved_config)
+    compose = cfg.paths.host_data_dir / "docker-compose.yml"
+    compose.write_text("services:\n  hermes-coder: {image: x}\n", encoding="utf-8")
+    doctor = mocker.patch("agx_cli.ops.doctor")
+
+    def poll(*rows: tuple[str, str, str]) -> dict[str, Any]:
+        report = DoctorReport()
+        for row in rows:
+            report.add(*row)
+        doctor.return_value = report
+        return doctor_cron.run(config_path=saved_config)
+
+    name = "coder.plugin_loads"
+    disk = ("vm_disk", "warn", "12% free")
+
+    # A failed probe says nothing about the plugins.
+    assert poll((name, "warn", "probe failed: rc=255"))["notified"] is False
+
+    # A plugin that didn't load is mailed although nothing fails.
+    r = poll((name, "warn", "default profile: notes: boom"), disk)
+    assert (r["status"], r["mailed_warnings"], r["notified"]) == ("ok", [name], True)
+    msg = _sent(sendmail)
+    assert msg["Subject"] == "[agents] doctor: 1 warning(s) (coder.plugin_loads)"
+    body = msg.get_content()
+    assert (
+        "WARNING (1)\n===========\n\ncoder.plugin_loads\n    default profile: notes: boom" in body
+    )
+    assert "Other warnings (1, never mailed on their own)" in body
+    assert "All checks green" not in body
+
+    # Same again, or a check that can't tell: no mail, and still on record.
+    for rows in (
+        [(name, "warn", "default profile: notes: boom")],
+        [(name, "ok", "skipped (no gateway running)")],
+        [(name, "ok", "unknown for default profile: ...")],
+        [(name, "warn", "probe failed: rc=255")],
+        [],
+    ):
+        r = poll(*rows)
+        assert (r["mailed_warnings"], r["notified"]) == ([name], False)
+    assert sendmail.call_count == 1
+
+    # A failure elsewhere leads the subject; the warning stays in the body.
+    poll(("vm_reachable", "fail", "down"))
+    msg = _sent(sendmail)
+    assert msg["Subject"] == "[agents] doctor: 1 check(s) failing (vm_reachable)"
+    assert "could not be checked this time" in msg.get_content()
+    assert "RECOVERED" not in msg.get_content()
+
+    # Seen loading: recovered.
+    r = poll((name, "ok", PLUGIN_LOADS_CLEAN))
+    assert (r["mailed_warnings"], r["notified"]) == ([], True)
+    msg = _sent(sendmail)
+    assert msg["Subject"] == "[agents] doctor: recovered - all checks green"
+    assert "RECOVERED since last notice (2)" in msg.get_content()
+
+    # An agent removed while its warning is open doesn't keep it forever.
+    poll((name, "warn", "default profile: notes: boom"))
+    compose.write_text("services: {}\n", encoding="utf-8")
+    assert poll()["mailed_warnings"] == []
 
 
 def test_run_without_recipients_records_state_but_never_mails(
@@ -274,7 +344,7 @@ def test_mail_wraps_multiline_detail_and_declares_mime(
     assert msg.get_content_charset() == "utf-8"
     assert msg["Date"]
     body = msg.get_content()
-    assert "Warnings (1, informational: never mailed on their own)" in body
+    assert "Other warnings (1, never mailed on their own)" in body
     assert "\n    - Run 'hermes setup' to configure missing API keys for full tool access\n" in body
     section = body.split("never mailed on their own)", 1)[1].splitlines()
     # The long item wraps; its continuation lines hang under the item text.
