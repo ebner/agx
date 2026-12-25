@@ -232,6 +232,7 @@ The user docs are an Astro Starlight site in `site/` (pnpm, exact version pins, 
 - **URLs into the site from outside it** (error messages, docstrings, README, AGENTS.md) are checked after the build by `scripts/check_site_urls.py` (page and `#fragment` must exist in `site/dist`), in CI's `site` job.
 - **Generated pages:** `reference/cli.md` comes from `scripts/gen_cli_reference.py` (re-run it after changing any click help text; `tests/unit/test_cli_reference.py` catches drift). `changelog.md` is generated from the root `CHANGELOG.md` whenever the Astro config loads and is gitignored — never edit or commit it.
 - **Diagrams** are hand-authored SVGs in `site/src/assets/diagrams/`, one file each, with an embedded stylesheet: `prefers-color-scheme` when standalone (README on GitHub and PyPI), `:root[data-theme]` when inlined on the site by `src/components/Diagram.astro` (so they follow the theme toggle). Pages that use them are `.mdx`; keep `{`, `}` and bare `<tags>` out of their prose. Processes are Mermaid code blocks (`astro-mermaid`, client-side, bundled — it must stay before `starlight()` in the integrations list).
+- **`pnpm.overrides` in `site/package.json`** lift `css-what`/`domutils` (via `css-select` 7) under `svgo` to the versions with the 2026-12 security fixes, because svgo 4.1.0 (the newest, pulled in by Astro) still asks for the old majors. Drop them once svgo depends on `css-select` ≥ 7 itself.
 - The same publication hygiene applies to every page and diagram: invented agent names, made-up hosts and paths.
 
 ## Conventions
