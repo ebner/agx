@@ -6,6 +6,8 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25
+
 ### Added
 - `agx doctor`: `<name>.plugin_loads` warns when the running Hermes gateway (default or a named profile's) could not load a plugin at its start, with the plugin and Hermes' reason. Hermes carries on without such a plugin and only logs it, so whatever the plugin did stops silently.
 - `agx doctor-cron` mails two warnings like failures: `<name>.plugin_loads`, and `web_cert` (the HTTPS certificate is about to expire, a renewal failed, or the renewal cron entry is gone; the HTTPS page already said so, but it was only listed in other mails). A "recovered" mail follows once doctor has seen the problem fixed. All other warnings are still only listed. `status` and the JSON of `run` list it under `mailed_warnings`.
@@ -127,7 +129,8 @@ Entries marked **reseat** need `agx reseat <name>` on existing agents to take ef
 
 Initial development; see the git history up to tag `v0.1.1` (2026-05-12).
 
-[Unreleased]: https://github.com/ebner/agx/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/ebner/agx/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/ebner/agx/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/ebner/agx/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/ebner/agx/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/ebner/agx/compare/v0.3.0...v0.4.0
